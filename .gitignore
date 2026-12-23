@@ -1,0 +1,77 @@
+# Local environment and secrets. Keep the sample environment settings.
+.env
+.env.*
+*.env
+!/.env.example
+.envrc
+.npmrc
+.secrets/
+secrets/
+
+# Google OAuth downloads, token caches and private keys
+*credentials*.json*
+client_secret*.json*
+*service_account*.json
+*service-account*.json
+*token*.json*
+secrets.json
+*.pickle
+*.pkl
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# Local data, SQLite journals and mailbox exports
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.dump
+*.sql.gz
+*.eml
+*.mbox
+uploads/
+backups/
+
+# Python environments, bytecode and test output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+
+# Dependencies, builds and local browser tests
+node_modules/
+.vite/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+/frontend/verify-*.html
+
+# Runtime logs, temporary files and local editor settings
+logs/
+*.log
+*.log.*
+*.tmp
+*.bak
+*.swp
+*~
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
