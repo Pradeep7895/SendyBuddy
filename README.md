@@ -1,0 +1,209 @@
+# AI Executive Email & Calendar Copilot
+
+An AI executive assistant integrating **Gmail**, **Google Calendar API v3**, and a **PostgreSQL** task database. Powered by an enterprise Generative Engine (OpenAI API compatible) with deterministic fallbacks, supervisor validation, user-approved actions, and an interactive 3-column React.js dashboard.
+
+---
+
+## 🌟 Key Capabilities
+
+1. **Gmail OAuth2 & Calendar Integration:**
+   - Authenticates configured Google accounts via OAuth 2.0 and isolated server-side browser sessions.
+   - Stores revocable application sessions in the database and keeps Google credentials in backend memory.
+   - Fetches emails across `inbox`, `sent`, `spam`, and `trash` folders.
+   - Proposes meetings for review and books the exact selected time only after explicit approval and a live calendar availability check.
+   - 30-day scheduled meetings view with attendee formatting (first 3 + count).
+
+2. **Enterprise AI Engine with Fallbacks:**
+   - Integrates with company Generative Engine OpenAI models (`gpt-4o-mini`).
+   - Resilient fallback to regex and heuristic keyword matching when the AI engine is offline.
+   - Autonomous intent (`meeting`, `task`, `question`, `other`) & urgency (`high`, `medium`, `low`) classification.
+   - Natural language date/time parsing (e.g., *"tomorrow at 3pm"*, *"next week"*).
+   - Identifies tasks, action items, assignees, deadlines, and priorities.
+
+3. **Supervisor Agent Quality Gate:**
+   - Validates meeting dates, times, and attendee email formats.
+   - Validates task completeness (owner and deadline).
+   - Generates polite clarification questions for missing or ambiguous details.
+
+4. **PostgreSQL Task Tracking:**
+   - Full CRUD operations (`create_task`, `get_all_tasks`, `update_task`, `delete_task`).
+   - Startup requires the configured database. To keep existing local SQLite records, set DATABASE_URL=sqlite:///tasks_fallback.db. Back up and reconcile records before changing stores.
+
+5. **Modern 3-Column React UI:**
+   - **Left Column:** Mailbox navigation (Inbox, Sent, Spam, Trash) with item counts, system status, and view toggles.
+   - **Middle Column:** Searchable email list with 200-character preview truncation and active item highlighting.
+   - **Right Column:** Full email view, "Run AI Copilot" action button, and 4 color-coded analysis and review cards:
+     - 🟦 **Blue:** Classification, intent, urgency, and reasoning.
+     - 🟧 **Orange:** Extracted meeting entities (dates, times, location, attendees).
+     - 🟩 **Green:** Meeting and task proposals awaiting approval, execution results, and smart reply drafts.
+     - 🟥 **Red:** Supervisor validation warnings and clarification questions.
+   - **Floating Action Button (FAB):** Compose modal with AI draft auto-generation from subject line.
+
+---
+
+## 📁 Project Structure
+
+```
+L3/
+├── PRD.md                         # Product Requirements Document
+├── requirements.txt               # Backend dependencies
+├── credentials.json               # Local Google OAuth credentials (ignored)
+├── .env.example                   # Environment configuration template
+├── .env                           # Local environment config
+├── README.md                      # Setup and usage guide
+├── backend/
+│
+├── app/
+│   ├── api/
+│   │   ├── endpoints/
+│   │   │   ├── auth.py            # OAuth & health endpoints
+│   │   │   ├── emails.py          # Email fetching, AI processing, compose & send
+│   │   │   ├── tasks.py           # PostgreSQL task CRUD endpoints
+│   │   │   └── calendar.py        # Calendar 30-day upcoming meetings
+│   │   └── api_router.py          # Aggregated FastAPI router
+│   ├── services/
+│   │   ├── gmail_service.py       # GmailAPI (OAuth, fetch, reply)
+│   │   ├── calendar_service.py    # GoogleCalendarAPI (free/busy, 30d view)
+│   │   ├── calendar_slot_finder.py# CalendarSlotFinder (9am-5pm business hours)
+│   │   └── email_processor.py     # Multi-step pipeline orchestrator
+│   ├── agents/
+│   │   ├── classifier.py          # Email intent & urgency classifier
+│   │   ├── entity_extractor.py    # Entity extractor with natural language dates
+│   │   ├── task_extractor.py      # Action item & task extractor
+│   │   ├── supervisor_agent.py    # Validation & clarification generator
+│   │   └── smart_reply_generator.py# Contextual AI replies & templates
+│   ├── models/
+│   │   └── task.py                # TaskModel SQLAlchemy ORM definition
+│   ├── schemas/
+│   │   ├── email.py               # Email request & draft schemas
+│   │   ├── task.py                # Task CRUD schemas
+│   │   └── process.py             # 4-card AI processing response schemas
+│   ├── repositories/
+│   │   └── task_repository.py     # TaskDatabase CRUD operations & fallbacks
+│   ├── database/
+│   │   └── session.py             # Engine, SessionLocal, and DB connection manager
+│   ├── utils/
+│   │   └── ai_client.py           # Generative Engine OpenAI client wrapper
+│   ├── core/
+│   │   ├── config.py              # Environment configuration & settings
+│   │   ├── logger.py              # Structured logger
+│   │   └── exceptions.py          # Custom domain exceptions
+│   └── main.py                    # Core FastAPI app setup & exception handlers
+└── main.py                        # Entrypoint proxy for uvicorn
+└── frontend/
+    ├── package.json
+    ├── vite.config.js
+    ├── index.html
+    └── src/
+        ├── App.jsx
+        ├── App.css
+        ├── index.css
+        ├── main.jsx
+        ├── services/api.js        # API client
+        └── components/
+            ├── Sidebar.jsx
+            ├── EmailList.jsx
+            ├── EmailDetail.jsx
+            ├── AnalysisCards.jsx  # Color-coded 4-card AI display
+            ├── ComposeModal.jsx   # FAB compose with AI drafting
+            ├── ScheduledMeetings.jsx # 30-day calendar view
+            ├── TasksView.jsx      # PostgreSQL tasks manager
+            └── Toast.jsx          # Notification system
+```
+
+---
+
+## 🚀 Quickstart Guide
+
+### 1. Backend Setup
+
+1. **Configure Environment Variables:**
+   For a new installation, copy .env.example to .env. Configure PostgreSQL authentication locally or set DATABASE_URL in .env to use your existing database. Never commit the local configuration.
+   ```ini
+   GENERATIVE_ENGINE_URL=https://api.openai.com/v1
+   GENERATIVE_ENGINE_API_KEY=
+   GENERATIVE_ENGINE_MODEL=gpt-4o-mini
+
+   DATABASE_URL=postgresql://localhost:5432/email_copilot_langgraph_db
+   BACKEND_PORT=8000
+   APP_ORIGIN=http://localhost:5173
+   REDIRECT_URI=http://localhost:5173/auth/callback
+   ALLOWED_GOOGLE_EMAILS=first-account@example.com,second-account@example.com
+   LEGACY_DATA_OWNER_EMAIL=
+   SESSION_TTL_SECONDS=28800
+   ```
+
+2. **Configure Google OAuth:**
+   - Download OAuth 2.0 Client credentials from [Google Cloud Console](https://console.cloud.google.com/).
+   - Add authorized redirect URI: `http://localhost:5173/auth/callback` (the Vite proxy forwards it to FastAPI).
+   - For an older Google OAuth client already registered with `http://localhost:8080/`, set `REDIRECT_URI=http://localhost:8080/` in `.env` and run the optional loopback relay with `uvicorn backend.oauth_relay:app --host 127.0.0.1 --port 8080 --no-access-log`. It forwards the callback to the secure application handler on port 5173.
+   - Save the downloaded file as `credentials.json` in the root folder.
+   - Set `ALLOWED_GOOGLE_EMAILS` to the comma-separated Google accounts permitted to use this installation. The existing `ALLOWED_GOOGLE_EMAIL` setting also remains supported. Login is denied until at least one account is configured.
+   - Each verified Google account has its own Gmail and Calendar clients, mailbox cache, task records, sent emails and deletion records. One active browser session is supported per account. Signing in again replaces that account's previous connection. Other accounts remain connected. Restarting the backend requires signing in again.
+   - Existing records created before account isolation are retained with unknown ownership and hidden from all mailboxes and task lists. To recover them, set `LEGACY_DATA_OWNER_EMAIL` to their verified original owner's exact email and have that owner sign in. The login assigns previously unowned records to that account without moving records already assigned to another account. Leave the setting empty if ownership is unknown.
+   - For an HTTPS deployment, configure `APP_ORIGIN` and `REDIRECT_URI` for the same public HTTPS origin. Serve the frontend and API through that origin and keep the backend on a single worker while Google connections are held in memory.
+
+3. **Start the FastAPI Backend:**
+   ```bash
+   uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload --no-access-log
+   ```
+   API interactive docs: `http://localhost:8000/docs`
+
+---
+
+### 2. Frontend Setup
+
+Use Node.js 20.19+ (20.x) or 22.12+. The Vite development server binds to `localhost` only.
+
+1. **Install and Run Vite React Server:**
+   ```bash
+   cd frontend
+   npm ci
+   npm run dev
+   ```
+
+2. Open `http://localhost:5173` in your browser and sign in with the configured account.
+
+---
+
+## 📡 API Reference Summary
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `GET /api/emails?folder=inbox` | GET | Fetch emails from Gmail (`inbox`, `sent`, `spam`, `trash`) |
+| `POST /api/process` | POST | Analyze an owned email and prepare action proposals and a reply draft |
+| `POST /api/ai-actions/{id}/approve` | POST | Execute the exact saved proposal after explicit confirmation with `{"confirmed": true}` |
+| `POST /api/ai-actions/{id}/dismiss` | POST | Discard a pending proposal |
+| `GET /api/tasks` | GET | List all tasks from PostgreSQL |
+| `POST /api/tasks` | POST | Manually create task in PostgreSQL |
+| `PUT /api/tasks/{id}` | PUT | Update task status or priority |
+| `DELETE /api/tasks/{id}` | DELETE | Delete task |
+| `GET /api/scheduled-meetings` | GET | 30-day upcoming meetings (with first 3 attendees + count) |
+| `POST /api/compose` | POST | Generate AI email draft from subject |
+| `POST /api/send` | POST | Dispatch email via Gmail API |
+| `GET /auth/status` | GET | Check the current browser session (authenticated callers receive service status) |
+| `POST /auth/url` | POST | Start an origin-bound Google OAuth login |
+| `GET /auth/profile` | GET | Retrieve the verified identity and CSRF token |
+| `POST /auth/logout` | POST | Revoke the browser session |
+
+All mailbox, task, calendar, and AI routes require a valid application session. Mutating requests also require the `X-CSRF-Token` returned by the authenticated profile endpoint.
+
+## Review AI proposals
+
+Running AI analysis creates draft replies and reviewable meeting and task proposals. It cannot send messages, book calendars, or add tasks by itself. The legacy `auto_send: true` request is rejected.
+
+Each proposal belongs to the current account and browser session, expires after 15 minutes, and can be approved or dismissed individually. Re-analyzing the same email supersedes its earlier pending proposals. Approval uses the saved arguments, validates them again and claims the action once before execution. Meeting times are shown in UTC, must be within configured weekday business hours, and are checked for availability immediately before booking. An unavailable or occupied calendar blocks the action without choosing a different time. Review and send replies using the existing editable confirmation dialog.
+
+## Authentication regression tests
+
+```bash
+python -m pip install -r requirements.txt pytest httpx
+python -m pytest -q tests
+cd frontend
+npm ci
+npm test
+npm run build
+```
+
+The Python suite uses a temporary SQLite database, disables external AI calls, and mocks Google login and email delivery in authenticated API tests.
+
