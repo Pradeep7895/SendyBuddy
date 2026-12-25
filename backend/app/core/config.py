@@ -2,10 +2,12 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
+from backend.app.core.runtime import runtime_home
 
 # Base directory is 3 levels up from backend/app/core (project root)
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
-load_dotenv(BASE_DIR / ".env")
+RUNTIME_DIR = runtime_home(BASE_DIR)
+load_dotenv(RUNTIME_DIR / ".env")
 
 # Disable email tracing before importing LangChain components.
 for flag in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2"):
@@ -36,10 +38,10 @@ class Settings:
     DATABASE_URL: str = os.getenv("DATABASE_URL", "postgresql://localhost:5432/email_copilot_langgraph_db")
 
     if DATABASE_URL == "sqlite:///tasks_fallback.db":
-        DATABASE_URL = "sqlite:///" + (BASE_DIR / "tasks_fallback.db").as_posix()
+        DATABASE_URL = "sqlite:///" + (RUNTIME_DIR / "tasks_fallback.db").as_posix()
 
     # Google OAuth settings
-    CREDENTIALS_FILE: str = str(BASE_DIR / os.getenv("CREDENTIALS_FILE", "credentials.json"))
+    CREDENTIALS_FILE: str = str(RUNTIME_DIR / os.getenv("CREDENTIALS_FILE", "credentials.json"))
     BACKEND_PORT: int = int(os.getenv("BACKEND_PORT", 8000))
     APP_ORIGIN: str = frontend_origin(os.getenv("APP_ORIGIN", "http://localhost:5173"))
     REDIRECT_URI: str = os.getenv("REDIRECT_URI", f"{APP_ORIGIN}/auth/callback")

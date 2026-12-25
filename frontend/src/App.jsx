@@ -51,6 +51,7 @@ export default function App() {
 
   const [activeFolder, setActiveFolder] = useState('inbox');
   const [activeView, setActiveView] = useState('emails'); // 'emails' | 'meetings' | 'tasks'
+  const [nextCursor, setNextCursor] = useState(null);
   const [emails, setEmails] = useState([]);
   const [folderCache, setFolderCache] = useState({}); // { inbox: [...], sent: [...], etc. }
   const [selectedEmail, setSelectedEmail] = useState(null);
@@ -131,11 +132,12 @@ export default function App() {
   };
 
   // Load emails for folder with SWR (Stale-While-Revalidate) caching
-  const loadFolderEmails = async (folder, forceRefresh = false) => {
+  const loadFolderEmails = async (folder, forceRefresh = false, cursor = null) => {
+    if (!cursor) setNextCursor(null);
     const reqId = ++activeRequestIdRef.current;
     const cached = folderCacheRef.current[folder];
 
-    if (cached && !forceRefresh) {
+    if (cached && !forceRefresh && !cursor) {
       // Instant 0ms render from memory!
       setEmails(cached);
       setIsEmailLoading(false);
@@ -150,16 +152,19 @@ export default function App() {
     }
 
     try {
-      const data = await fetchEmails(folder, forceRefresh);
+      const data = await fetchEmails(folder, forceRefresh, cursor);
       if (reqId === activeRequestIdRef.current) {
-        const fetched = data.emails || [];
+        const batch = data.emails || [];
+        const fetched = cursor
+          ? Array.from(new Map([...(cached || []), ...batch].map(item => [item.id, item])).values())
+          : batch;
+        setNextCursor(data.next_cursor || null);
         setFolderCache((prev) => ({ ...prev, [folder]: fetched }));
         setEmails(fetched);
-        setFolderCounts((prev) => ({ ...prev, [folder]: fetched.length }));
       }
     } catch (err) {
       if (reqId === activeRequestIdRef.current) {
-        if (!cached) {
+        if (!cached || cursor) {
           showToast(`Error fetching ${folder}: ${err.message}`, 'error');
         }
       }
@@ -175,6 +180,7 @@ export default function App() {
     clearClientSession();
     activeRequestIdRef.current += 1;
     folderCacheRef.current = {};
+    setNextCursor(null);
     setIsAuthenticated(false);
     setUserProfile(null);
     setMeetings(null);
@@ -302,22 +308,14 @@ export default function App() {
     }
   };
 
-  const handleEmailSent = async (sentEmail) => {
-    await refreshFolderCounts();
-    if (sentEmail) {
-      setFolderCache((prev) => ({
-        ...prev,
-        sent: [sentEmail, ...(prev.sent || []).filter((e) => e.id !== sentEmail.id)]
-      }));
-      if (activeFolder === 'sent') {
-        setEmails((prev) => [sentEmail, ...prev.filter((e) => e.id !== sentEmail.id)]);
-      }
-    }
-    await loadFolderEmails('sent', true);
-    if (activeFolder !== 'sent') {
-      await loadFolderEmails(activeFolder, true);
-    }
-    await loadSystemStatus();
+  const handleEmailSent = async () => {
+    // Local send receipts use db-* IDs. Only Gmail supplies mailbox row IDs.
+    setFolderCache((prev) => {
+      const next = { ...prev };
+      delete next.sent;
+      return next;
+    });
+    await Promise.all([loadFolderEmails(activeFolder, true), loadSystemStatus()]);
   };
 
   const handleProcessEmail = async (email) => {
@@ -559,7 +557,8 @@ export default function App() {
             onSelectEmail={handleSelectEmail}
             isLoading={isEmailLoading}
             isBackgroundFetching={isBackgroundFetching}
-            onRefresh={() => loadFolderEmails(activeFolder, true)}
+            onLoadMore={nextCursor && !isBackgroundFetching ? () => loadFolderEmails(activeFolder, false, nextCursor) : null}
+            onRefresh={() => Promise.all([loadFolderEmails(activeFolder, true), refreshFolderCounts()])}
             folderName={activeFolder}
             onMoveToTrash={handleMoveToTrash}
             onRestoreEmail={handleRestoreEmail}

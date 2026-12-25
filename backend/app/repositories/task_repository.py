@@ -107,7 +107,7 @@ class TaskDatabase:
                 return None
 
             for key, value in update_fields.items():
-                if key in {"title", "description", "owner", "due_date", "priority", "status"} and value is not None:
+                if key in {"title", "description", "owner", "due_date", "priority", "status"} and (value is not None or key in {"description", "owner", "due_date"}):
                     setattr(task, key, value)
 
             session.commit()

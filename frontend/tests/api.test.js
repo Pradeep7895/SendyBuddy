@@ -25,6 +25,8 @@ test('authenticated API requests carry the CSRF token and invalidate it on logou
   await getUserProfile();
   assert.equal(storage.get(SESSION_MARKER_KEY), 'test-session-marker');
   await fetchEmails();
+  await fetchEmails('sent', false, 'g:abc+/=');
+  assert.equal(new URL(requests.at(-1).url, 'http://localhost').searchParams.get('cursor'), 'g:abc+/=');
   assert.equal(requests.at(-1).options.headers.get('X-CSRF-Token'), 'test-csrf-token');
   await sendEmail({ to: 'safe@example.invalid', subject: 'Test', body: 'Test' });
   assert.equal(requests.at(-1).options.headers.get('X-CSRF-Token'), 'test-csrf-token');
@@ -75,5 +77,16 @@ test('send transmits binary attachments and enforces the total file limit', asyn
   };
   await sendEmail({ attachments: [new File([Uint8Array.of(0, 255)], 'report.bin')] });
   await assert.rejects(sendEmail({ attachments: [{ size: 10485761 }] }), /10 MiB/);
+  assert.equal(calls, 1);
+});
+
+
+test('rate limits display the retry window without retrying the request', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({}, { status: 429, headers: { 'Retry-After': '23' } });
+  };
+  await assert.rejects(fetchEmails(), /23 seconds/);
   assert.equal(calls, 1);
 });
