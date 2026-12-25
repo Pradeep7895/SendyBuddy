@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse
 
 from backend.app.core.config import settings
+from backend.app.core.limits import RequestLimits
 from backend.app.core.logger import logger
 from backend.app.api.api_router import api_router
 
@@ -20,6 +21,7 @@ app = FastAPI(
     version=settings.VERSION,
 )
 
+app.add_middleware(RequestLimits)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.APP_ORIGIN],

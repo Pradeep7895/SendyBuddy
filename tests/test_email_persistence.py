@@ -32,7 +32,7 @@ def test_email_repository_crud(direct_account):
         # Clean up test email so tests never pollute user's database
         email_db.delete_email(created["db_id"])
 
-def test_email_send_api_persistence(authenticated_client):
+def test_email_send_api_persistence(authenticated_client, auth_provider):
     client = authenticated_client
 
     payload = {
@@ -52,13 +52,20 @@ def test_email_send_api_persistence(authenticated_client):
     created_db_id = data["email"]["db_id"]
 
     try:
-        # Fetch sent mailbox
+        # Gmail lists the same message as the local send receipt.
+        users = auth_provider[2].users()
+        users.messages().list().execute.return_value = {"messages": [{"id": data["message_id"]}]}
+        users.messages().get().execute.return_value = {
+            "id": data["message_id"], "payload": {"headers": [{"name": "Subject", "value": payload["subject"]}]}
+        }
+        users.labels().get().execute.return_value = {"messagesTotal": 1}
         get_res = client.get("/api/emails?folder=sent")
         assert get_res.status_code == 200
         mailbox_data = get_res.json()
         assert mailbox_data["folder"] == "sent"
         subjects = [e["subject"] for e in mailbox_data["emails"]]
-        assert "Q4 Partnership Kickoff [TEST]" in subjects
+        assert subjects.count(payload["subject"]) == 1
+        assert mailbox_data["emails"][0]["id"] == data["message_id"]
 
         # Fetch folder counts and verify exact match
         counts_res = client.get("/api/folder-counts")

@@ -23,7 +23,7 @@ router = APIRouter(tags=["Authentication & OAuth"])
 
 
 @router.get("/auth/status")
-async def get_system_status(response: Response, user=Depends(optional_authenticated_user)):
+def get_system_status(response: Response, user=Depends(optional_authenticated_user)):
     """Expose only application login status to an unauthenticated browser."""
     response.headers["Cache-Control"] = "no-store"
     account = account_connections.get(user.id) if user is not None else None
@@ -42,7 +42,7 @@ async def get_system_status(response: Response, user=Depends(optional_authentica
 
 
 @router.post("/auth/url")
-async def get_oauth_authorization_url(request: Request, response: Response):
+def get_oauth_authorization_url(request: Request, response: Response):
     """Start an OAuth transaction from the configured frontend."""
     if request.headers.get("origin") != settings.APP_ORIGIN:
         raise HTTPException(status_code=403, detail="Request origin is not authorized.")
@@ -61,7 +61,7 @@ async def get_oauth_authorization_url(request: Request, response: Response):
 
 @router.get("/auth/profile")
 @router.get("/api/auth/profile")
-async def get_user_profile(response: Response, user=Depends(require_authenticated_user)):
+def get_user_profile(response: Response, user=Depends(require_authenticated_user)):
     response.headers["Cache-Control"] = "no-store"
     return {
         "authenticated": True,
@@ -77,7 +77,7 @@ async def get_user_profile(response: Response, user=Depends(require_authenticate
 
 @router.post("/auth/logout")
 @router.post("/api/auth/logout")
-async def logout(response: Response, user=Depends(require_authenticated_user)):
+def logout(response: Response, user=Depends(require_authenticated_user)):
     try:
         with account_connections.session_changes():
             revoke_auth_session(user.id)
@@ -104,7 +104,7 @@ def callback_response(error: Optional[str] = None):
 
 @router.get("/auth/callback")
 @router.get("/oauth2callback")
-async def oauth2_callback(
+def oauth2_callback(
     request: Request, code: Optional[str] = None,
     state: Optional[str] = None, error: Optional[str] = None,
 ):

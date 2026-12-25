@@ -6,6 +6,7 @@ export default function EmailList({
   isLoading,
   isBackgroundFetching,
   onRefresh,
+  onLoadMore,
   folderName,
   onMoveToTrash,
   onRestoreEmail,
@@ -226,10 +227,11 @@ export default function EmailList({
         </div>
 
         <div className="toolbar-right-pagination">
+          {onLoadMore && <button type="button" onClick={onLoadMore}>Load more</button>}
           <span className="pagination-text">
             {filteredEmails.length === 0
               ? '0 messages'
-              : `1–${filteredEmails.length} of ${emails.length}`}
+              : ` ${filteredEmails.length} shown / ${emails.length} loaded`}
           </span>
         </div>
       </div>

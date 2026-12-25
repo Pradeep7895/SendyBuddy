@@ -21,9 +21,8 @@ class DatabaseManager:
             from backend.app.models.email import EmailModel  # noqa: F401
             from backend.app.models.session import AuthSession, OAuthAttempt  # noqa: F401
             from backend.app.models.ai_action import AIAction  # noqa: F401
-            from backend.app.database.account_migration import migrate_account_ownership
-            Base.metadata.create_all(bind=self.engine)
-            migrate_account_ownership(self.engine)
+            from backend.app.database.migrations import migrate
+            migrate(self.engine, Base.metadata)
         except Exception as exc:
             if self.engine is not None:
                 self.engine.dispose()

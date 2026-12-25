@@ -1,3 +1,5 @@
+from threading import RLock
+from backend.app.core.provider_lock import serialized
 import os
 import time
 import base64
@@ -32,6 +34,7 @@ class GmailAPI:
     sending replies, and using verified in-memory OAuth credentials.
     """
     def __init__(self):
+        self.provider_lock = RLock()
         self.credentials_file = settings.CREDENTIALS_FILE
         self.redirect_uri = settings.REDIRECT_URI
         self.creds = None
@@ -43,6 +46,7 @@ class GmailAPI:
         self._cache_ttl: float = 60.0  # 60s in-memory TTL
         self._full_email_cache: Dict[str, Dict[str, Any]] = {}
 
+    @serialized
     def invalidate_cache(self, folder: Optional[str] = None):
         """Invalidates in-memory mailbox cache for a specific folder or all folders."""
         if folder:
@@ -52,6 +56,7 @@ class GmailAPI:
             self._folder_cache.clear()
             logger.info("Invalidated all in-memory mailbox caches.")
 
+    @serialized
     def logout(self):
         """Clears local authentication credentials and logs the user out."""
         self.is_authenticated = False
@@ -62,6 +67,7 @@ class GmailAPI:
         self.active_google_subject = None
         self._full_email_cache.clear()
 
+    @serialized
     def get_user_profile(self) -> Dict[str, Any]:
         """Fetches the authenticated user's profile details."""
         if not self.is_authenticated or not self.service:
@@ -183,6 +189,7 @@ class GmailAPI:
         self.active_google_subject = google_subject
         self.is_authenticated = True
 
+    @serialized
     def get_folder_counts(self) -> Dict[str, int]:
         """Returns accurate message counts for mailboxes directly from Gmail labels API (1 quota unit per label)."""
         if not self.is_authenticated or not self.service:
@@ -198,12 +205,13 @@ class GmailAPI:
         for folder, label_id in mapping.items():
             try:
                 lbl = self.service.users().labels().get(userId="me", id=label_id).execute()
-                counts[folder] = lbl.get("messagesTotal", 0)
+                counts[folder] = int(lbl["messagesTotal"])
             except Exception as e:
                 logger.warning('Could not get count for label')
                 raise RuntimeError("Gmail counts unavailable.") from None
         return counts
 
+    @serialized
     def get_email_full(self, email_id: str) -> Optional[Dict[str, Any]]:
         """Fetches a single email with full format and raw body on demand."""
         if not hasattr(self, "_full_email_cache"):
@@ -228,18 +236,21 @@ class GmailAPI:
             raise RuntimeError("Gmail message could not be retrieved.") from None
 
     def fetch_emails(self, folder: str = "inbox", max_results: int = 15, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Fetches emails from specified folder: 'inbox', 'sent', 'spam', 'trash' using lightweight metadata with TTL caching."""
+        return self.fetch_page(folder, max_results, force_refresh)[0]
+
+    @serialized
+    def fetch_page(self, folder, max_results, force_refresh=False, token=None):
         if not self.is_authenticated or not self.service:
             raise RuntimeError("Gmail connection is unavailable.")
 
         folder_key = folder.lower()
 
         # Check in-memory TTL cache (0ms instant return if within 60s)
-        if not force_refresh and folder_key in self._folder_cache:
+        if not token and not force_refresh and folder_key in self._folder_cache:
             entry = self._folder_cache[folder_key]
             elapsed = time.time() - entry["timestamp"]
-            if elapsed < self._cache_ttl:
-                return entry["emails"]
+            if elapsed < self._cache_ttl and entry.get("limit") == max_results:
+                return entry["emails"], entry["next"]
 
         folder_mapping = {
             "inbox": "INBOX",
@@ -251,11 +262,13 @@ class GmailAPI:
         label_id = folder_mapping.get(folder_key, "INBOX")
 
         try:
-            effective_max = min(max_results or 15, 25)
+            effective_max = min(max_results or 15, 100)
             response = self.service.users().messages().list(
                 userId="me",
                 labelIds=[label_id],
-                maxResults=effective_max
+                maxResults=effective_max,
+                includeSpamTrash=folder_key in ("spam", "trash"),
+                **({"pageToken": token} if token else {})
             ).execute()
 
             messages_meta = response.get("messages", [])
@@ -263,7 +276,6 @@ class GmailAPI:
 
             for meta in messages_meta:
                 try:
-                    # format='metadata' costs only 5 quota units instead of 100 quota units for format='full' (95% savings)
                     msg = self.service.users().messages().get(
                         userId="me",
                         id=meta["id"],
@@ -289,12 +301,13 @@ class GmailAPI:
             except Exception as ex_del:
                 logger.warning('Failed to filter deleted IDs in fetch_emails')
 
-            # Store in cache
-            self._folder_cache[folder_key] = {
-                "emails": emails,
-                "timestamp": time.time()
-            }
-            return emails
+            next_token = response.get("nextPageToken")
+            if not token:
+                self._folder_cache[folder_key] = {
+                    "emails": emails, "limit": max_results,
+                    "timestamp": time.time(), "next": next_token,
+                }
+            return emails, next_token
 
         except Exception:
             raise RuntimeError("Gmail messages could not be retrieved.") from None
@@ -360,6 +373,7 @@ class GmailAPI:
 
         return plain.strip(), html.strip()
 
+    @serialized
     def send_replies(
         self,
         to: str,
@@ -434,6 +448,7 @@ class GmailAPI:
         """Sends a freshly composed email."""
         return self.send_replies(to=to, subject=subject, body=body, cc=cc, bcc=bcc, attachments=attachments)
 
+    @serialized
     def _update_trash(self, email_id: str, restore: bool) -> bool:
         if not self.is_authenticated or not self.service:
             raise RuntimeError("Gmail connection is unavailable.")

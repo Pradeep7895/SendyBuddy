@@ -10,10 +10,31 @@ import pytest
 
 # Set these before test modules import the application and initialize the database.
 _test_directory = TemporaryDirectory(prefix="sendybuddy-tests-")
+os.environ["SENDYBUDDY_HOME"] = _test_directory.name
+os.environ["CREDENTIALS_FILE"] = str(Path(_test_directory.name) / "absent.json")
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = os.environ["CREDENTIALS_FILE"]
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_test_directory.name) / 'test.db').as_posix()}"
 os.environ["GENERATIVE_ENGINE_API_KEY"] = ""
 os.environ["LANGCHAIN_API_KEY"] = ""
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+
+@pytest.fixture(autouse=True)
+def offline_only(monkeypatch):
+    import socket
+
+    def guard(original):
+        def connect(sock, address):
+            if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+                return original(sock, address)
+            raise AssertionError("External network disabled in tests")
+        return connect
+
+    for method in ("connect", "connect_ex"):
+        monkeypatch.setattr(socket.socket, method, guard(getattr(socket.socket, method)))
+    from backend.app.core.limits import limiter
+    limiter.clear()
 
 
 def pytest_sessionfinish(session, exitstatus):
