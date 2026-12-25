@@ -252,3 +252,17 @@ X-Frame-Options: DENY
 X-Content-Type-Options: nosniff
 Permissions-Policy: camera=(), microphone=(), geolocation=()
 ~~~
+
+## Pull request checks
+
+[SendyBuddy PR checks](.github/workflows/pr-checks.yml) runs on pull requests targeting dev or main. Opening, reopening, editing (including changing the target), marking ready for review or pushing new commits triggers the workflow. New runs cancel older runs for the same PR. See the PR Checks tab for individual logs.
+
+| Check | What must succeed |
+| --- | --- |
+| Backend tests | Python 3.12 installs requirements-dev.lock, checks dependency compatibility and runs pytest with temporary SQLite and mocked providers. |
+| Frontend tests | Node 24 installs frontend/package-lock.json with npm ci and runs npm test. |
+| Production build | A fresh npm ci and npm run build produce a nonempty dist/index.html. |
+| npm security audit | npm audit checks frontend runtime and development packages, failing at low severity or higher. |
+| Python security audit | pip-audit checks pinned runtime and test dependencies from both lock files for the runner platform. |
+
+Update the affected dependency and regenerate the relevant lock files when an audit fails. Rerun the checks after pushing the correction. The jobs use read-only repository access and do not require a real mailbox, production database or OAuth secrets. GitGuardian runs separately. This workflow verifies build output without deploying it. Running checks and requiring them for merge are separate GitHub settings.
