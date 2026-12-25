@@ -191,6 +191,11 @@ export async function getUserProfile() {
   return profile;
 }
 
+export async function recordActivity() {
+  const response = await apiFetch('/auth/activity', { method: 'POST' });
+  if (!response.ok) throw new Error('Session activity could not be verified.');
+}
+
 export async function logoutUser() {
   const res = await apiFetch(`${API_BASE}/auth/logout`, {
     method: "POST"

@@ -237,3 +237,18 @@ npm run build
 
 The Python suite uses a temporary SQLite database, disables external AI calls, and mocks Google login and email delivery in authenticated API tests.
 
+## Browser security and privacy
+
+The protected email reader rebuilds a small set of formatting elements without loading sender HTML in a frame. Images stay blocked. Opening an HTTPS link or image requires confirmation and can disclose the visit to the destination. Non-HTTPS destinations are disabled. Review warnings for recipients, unusual files and possible private data are local heuristics. They cannot verify sender identity or scan attachments for malware.
+
+Use **Hide workspace** before sharing your screen. The curtain conceals the current tab and preserves drafts. It is a display control only. Sign out before leaving a shared computer. The app warns during the last minute of a session and signs out after 15 minutes of inactivity. Save drafts before leaving. The server checks inactivity on access and accepts activity signals only with a valid session and CSRF token. Restart the backend and reload all tabs together when deploying this change.
+
+Vite serves security headers in development and preview. A static build cannot set HTTP response headers itself. Configure your production HTTPS host to apply the following to the UI, including the SPA fallback, and proxy /api and /auth to FastAPI on the same origin.
+
+~~~
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; frame-src 'none'
+Referrer-Policy: no-referrer
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+~~~

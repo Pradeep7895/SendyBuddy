@@ -75,6 +75,14 @@ def get_user_profile(response: Response, user=Depends(require_authenticated_user
     }
 
 
+@router.post("/auth/activity")
+def session_activity(user=Depends(require_authenticated_user)):
+    # Only an explicit, CSRF-checked interaction can extend the idle window.
+    if not account_connections.touch(user.id):
+        raise HTTPException(401, "Session expired.")
+    return {"active": True}
+
+
 @router.post("/auth/logout")
 @router.post("/api/auth/logout")
 def logout(response: Response, user=Depends(require_authenticated_user)):
