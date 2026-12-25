@@ -45,3 +45,14 @@ test('review warnings identify recipients and risky names without sending data',
   assert.ok(fileRisk('report\u202eexe.pdf'));
   assert.equal(fileRisk('photo.jpg'), false);
 });
+
+test('message warnings cover standalone terms without matching longer unrelated words', () => {
+  const terms = [
+    'password', 'passcode', 'OTP', 'one-time code', 'API key', 'api_key',
+    'private key', 'secret', 'confidential', 'access-token', '0'.repeat(16),
+  ];
+  for (const term of terms) assert.equal(sensitive(term), true);
+  assert.equal(sensitive('The secretary reviewed the keyboard layout.'), false);
+  assert.equal(sensitive('oneXtime code'), false);
+  assert.equal(secureUrl('https://:example@example.org'), null);
+});
