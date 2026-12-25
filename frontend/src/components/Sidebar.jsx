@@ -11,6 +11,7 @@ export default function Sidebar({
   onSelectView,
   onComposeClick,
   userProfile,
+  onPrivacy,
   onLogout
 }) {
   const folders = [
@@ -135,6 +136,7 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-footer">
+        <button className="privacy-button" type="button" onClick={onPrivacy}>Hide workspace</button>
         <div className="sidebar-profile-card">
           <div className="profile-section-title">Profile</div>
 

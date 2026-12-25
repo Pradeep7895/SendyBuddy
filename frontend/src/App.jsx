@@ -1,3 +1,6 @@
+import { AccountEmail } from './ReviewNotice';
+import { useIdleGuard } from './useIdleGuard';
+import { authorizeGoogle } from './security.js';
 import React, { useState, useEffect, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import EmailList from './components/EmailList';
@@ -214,14 +217,14 @@ export default function App() {
     return () => window.removeEventListener('sendybuddy:session-expired', handleSessionExpired);
   }, []);
 
-  useEffect(() => {
-    if (!isAuthenticated || !Number.isFinite(userProfile?.session_expires_in)) return;
-    const timer = setTimeout(() => {
-      resetAuthentication();
-      showToast('Your session has expired. Please sign in again.', 'warning');
-    }, Math.max(0, userProfile.session_expires_in * 1000));
-    return () => clearTimeout(timer);
-  }, [isAuthenticated, userProfile]);
+  const warning = useIdleGuard(userProfile);
+  const [privateMode, setPrivateMode] = useState(() => {
+    try { return sessionStorage.getItem('privacy') === 'on'; } catch { return false; }
+  });
+  function privacy(enabled) {
+    setPrivateMode(enabled);
+    try { sessionStorage.setItem('privacy', enabled ? 'on' : 'off'); } catch { /* tab only */ }
+  }
 
   useEffect(() => {
     if (!isAuthenticated || !userProfile?.session_marker) return;
@@ -370,7 +373,7 @@ export default function App() {
     try {
       const res = await getAuthUrl();
       if (res.authorization_url) {
-        window.location.assign(res.authorization_url);
+        authorizeGoogle(res.authorization_url);
       }
     } catch (err) {
       showToast(`Cannot launch OAuth: ${err.message}`, 'error');
@@ -531,7 +534,14 @@ export default function App() {
   }
 
   return (
-    <div className="app-container">
+    <AccountEmail.Provider value={userProfile?.email}>
+    {warning && <div role="alert" className="session-warning">{warning}</div>}
+    {privateMode && <div className="privacy-curtain">
+      <h2>Workspace hidden</h2>
+      <p>Stop sharing your screen before showing messages.</p>
+      <button type="button" onClick={() => privacy(false)}>Show workspace</button>
+    </div>}
+    <div className="app-container" style={privateMode ? { display: 'none' } : undefined}>
       <Toast toasts={toasts} onDismiss={dismissToast} />
 
       {/* 1. Left Column: Sidebar */}
@@ -546,6 +556,7 @@ export default function App() {
         onSelectView={handleSelectView}
         onComposeClick={() => setIsComposeOpen(true)}
         userProfile={userProfile}
+        onPrivacy={() => privacy(true)}
         onLogout={handleLogout}
       />
 
@@ -600,6 +611,7 @@ export default function App() {
         showToast={showToast}
       />
     </div>
+    </AccountEmail.Provider>
   );
 }
 

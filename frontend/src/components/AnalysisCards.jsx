@@ -1,3 +1,5 @@
+import ReviewNotice from '../ReviewNotice';
+import { calendarLink } from '../security.js';
 import React, { useState } from 'react';
 
 export default function AnalysisCards({ analysisResult, onOpenReply, onActionDecision }) {
@@ -116,6 +118,8 @@ export default function AnalysisCards({ analysisResult, onOpenReply, onActionDec
                   <span className="pending-review-badge">{proposal.status.replaceAll('_', ' ')}</span>
                 </div>
                 <strong className="proposal-detail">{isMeeting ? data.summary : data.title}</strong>
+                {isPending && <ReviewNotice invitation recipients={isMeeting ? data.attendees : []}
+                  text={[data.title, data.summary, data.description, data.location].join(' ')} />}
                 {isMeeting ? (
                   <dl className="proposal-details">
                     <dt>Starts (UTC)</dt><dd>{new Date(data.start).toLocaleString('en-GB', {timeZone: 'UTC'})}</dd>
@@ -137,8 +141,8 @@ export default function AnalysisCards({ analysisResult, onOpenReply, onActionDec
                   <p className="text-muted">{isMeeting ? 'Meeting booked and invitations requested.' : 'Task saved to your task list.'}</p>
                 )}
                 {proposal.status === 'executed' && isMeeting && proposal.result?.htmlLink &&
-                  proposal.result.htmlLink.startsWith('https://calendar.google.com/') && (
-                  <a href={proposal.result.htmlLink} className="btn-calendar-link" target="_blank" rel="noreferrer">Open in Google Calendar</a>
+                  calendarLink(proposal.result.htmlLink) && (
+                  <a href={calendarLink(proposal.result.htmlLink)} className="btn-calendar-link" target="_blank" rel="noreferrer">Open in Google Calendar</a>
                 )}
                 {isPending && onActionDecision && (
                   <>

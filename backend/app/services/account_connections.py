@@ -1,5 +1,5 @@
 from threading import RLock
-from time import time
+from time import time, monotonic
 from contextlib import contextmanager
 
 from backend.app.core.account_context import AccountContext
@@ -13,6 +13,7 @@ class AccountConnections:
     def __init__(self):
         self._connections: dict[str, tuple[AccountContext, int]] = {}
         self._lock = RLock()
+        self._last_activity = {}
 
     @contextmanager
     def session_changes(self):
@@ -20,6 +21,7 @@ class AccountConnections:
             yield
 
     def _remove(self, session_id: str):
+        self._last_activity.pop(session_id, None)
         entry = self._connections.pop(session_id, None)
         if entry is not None:
             account, _ = entry
@@ -29,7 +31,7 @@ class AccountConnections:
     def _expire(self):
         now = int(time())
         for session_id, (_, expiry) in list(self._connections.items()):
-            if expiry <= now:
+            if expiry <= now or monotonic() - self._last_activity[session_id] >= 15 * 60:
                 self._remove(session_id)
 
     def connect(self, subject: str, session_id: str, expires_at: int, credentials, service):
@@ -41,6 +43,7 @@ class AccountConnections:
             for previous_id, (previous, _) in list(self._connections.items()):
                 if previous.subject == subject:
                     self._remove(previous_id)
+            self._last_activity[session_id] = monotonic()
             self._connections[session_id] = (account, expires_at)
         return account
 
@@ -49,6 +52,14 @@ class AccountConnections:
             self._expire()
             entry = self._connections.get(session_id)
             return entry[0] if entry else None
+
+    def touch(self, session_id):
+        with self._lock:
+            self._expire()
+            if session_id not in self._connections:
+                return False
+            self._last_activity[session_id] = monotonic()
+            return True
 
     def disconnect(self, session_id: str):
         with self._lock:

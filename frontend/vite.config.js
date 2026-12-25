@@ -2,10 +2,28 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 
-// https://vitejs.dev/config/
+import { createHash } from 'node:crypto'
+
+// Permit only the exact React refresh preamble in development.
+const preamble = react.preambleCode.replace('__BASE__', '/')
+const digest = createHash('sha256').update(preamble).digest('base64')
+const headers = {
+  'Content-Security-Policy': [
+    "default-src 'none'", "script-src 'self' 'sha256-" + digest + "'",
+    "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "font-src 'self'",
+    "connect-src 'self' ws://localhost:5173", "base-uri 'none'", "form-action 'none'",
+    "frame-ancestors 'none'", "object-src 'none'", "frame-src 'none'"
+  ].join('; '),
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+}
+
 export default defineConfig({
   plugins: [react()],
   server: {
+    headers,
     host: 'localhost',
     port: 5173,
     strictPort: true,
@@ -33,6 +51,12 @@ export default defineConfig({
     }
   },
   preview: {
+    headers: {
+      ...headers,
+      'Content-Security-Policy': headers['Content-Security-Policy']
+        .replace(" 'sha256-" + digest + "'", '')
+        .replace(' ws://localhost:5173', ''),
+    },
     host: 'localhost',
     strictPort: true,
     allowedHosts: ['localhost'],

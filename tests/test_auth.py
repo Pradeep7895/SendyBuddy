@@ -68,6 +68,7 @@ def test_gmail_credentials_ignore_legacy_token_file(tmp_path, monkeypatch):
     ("GET", "/api/scheduled-meetings", None),
     ("GET", "/auth/profile", None),
     ("GET", "/api/auth/profile", None),
+    ("POST", "/auth/activity", None),
     ("POST", "/auth/logout", None),
     ("POST", "/api/auth/logout", None),
 ])
@@ -247,3 +248,19 @@ def test_requested_google_permissions():
                           "https://www.googleapis.com/auth/gmail.modify",
                           "https://www.googleapis.com/auth/calendar.events.owned",
                           "https://www.googleapis.com/auth/calendar.freebusy"}
+
+
+def test_idle_window_requires_verified_activity(authenticated_client, monkeypatch):
+    import importlib
+    connections = importlib.import_module("backend.app.services.account_connections")
+    client = authenticated_client
+    now = [connections.monotonic()]
+    monkeypatch.setattr(connections, "monotonic", lambda: now[0])
+    now[0] += 600
+    assert client.post("/auth/activity").status_code == 200
+    now[0] += 601
+    assert client.get("/auth/profile").status_code == 200
+    assert client.post("/auth/activity", headers={"X-CSRF-Token": "wrong"}).status_code == 403
+    now[0] += 299
+    assert client.get("/auth/profile").status_code == 401
+    assert client.post("/auth/activity").status_code == 401
