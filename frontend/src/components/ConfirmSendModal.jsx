@@ -1,3 +1,4 @@
+import ReviewNotice from '../ReviewNotice';
 import React from 'react';
 
 /**
@@ -80,7 +81,7 @@ export default function ConfirmSendModal({
             </div>
           )}
 
-          {/* Email Review Summary Card */}
+          <ReviewNotice recipients={[to, cc, bcc]} text={[subject, body].join(' ')} files={attachments} />
           <div className="confirm-review-card">
             <div className="review-row">
               <span className="review-label">To (Recipient):</span>
@@ -113,7 +114,8 @@ export default function ConfirmSendModal({
                   <span className="attachment-chip-group">
                     {attachments.map((att, i) => (
                       <span key={i} className="confirm-att-chip">
-                        📎 {typeof att === 'string' ? att : att.name}
+                        📎 <bdi>{typeof att === 'string' ? att : att.name}</bdi>
+                        {typeof att !== 'string' && <small> {att.type || 'Unknown type'} / {att.size.toLocaleString()} bytes</small>}
                       </span>
                     ))}
                   </span>

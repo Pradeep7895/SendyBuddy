@@ -1,3 +1,4 @@
+import { calendarLink } from '../security.js';
 import React from 'react';
 
 export default function ScheduledMeetings({ meetings, error, loadMeetings }) {
@@ -95,10 +96,10 @@ export default function ScheduledMeetings({ meetings, error, loadMeetings }) {
                 </div>
               </div>
 
-              {meeting.htmlLink && (
+              {calendarLink(meeting.htmlLink) && (
                 <div className="meeting-card-footer">
                   <a
-                    href={meeting.htmlLink}
+                    href={calendarLink(meeting.htmlLink)}
                     target="_blank"
                     rel="noreferrer"
                     className="btn-calendar-link"

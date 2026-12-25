@@ -1,3 +1,4 @@
+import { renderMail } from '../mailReader.js';
 import React, { useState, useEffect, useRef } from 'react';
 import AnalysisCards from './AnalysisCards';
 import ConfirmSendModal from './ConfirmSendModal';
@@ -96,6 +97,9 @@ export default function EmailDetail({
   }, [email?.id]);
 
   const activeEmail = fullEmailData || email;
+
+  const formattedBody = React.useMemo(() => viewHtmlMode && activeEmail?.body_html
+    ? renderMail(activeEmail.body_html) : null, [viewHtmlMode, activeEmail?.body_html]);
 
   const decodeHtmlEntities = (str) => {
     if (!str) return '';
@@ -432,7 +436,7 @@ export default function EmailDetail({
                 </span>
               ) : (
                 <span className="body-status-info">
-                  {activeEmail?.body_html ? '✓ Complete HTML Message' : '✓ Full Message Content'}
+                  {activeEmail?.body_html ? '✓ Protected message view' : '✓ Full Message Content'}
                 </span>
               )}
             </div>
@@ -444,7 +448,7 @@ export default function EmailDetail({
                   onClick={() => setViewHtmlMode(true)}
                   title="Display formatted rich HTML email"
                 >
-                  🌐 Rich HTML
+                  🌐 Safe formatting
                 </button>
                 <button
                   type="button"
@@ -460,47 +464,8 @@ export default function EmailDetail({
 
           {viewHtmlMode && activeEmail?.body_html ? (
             <div className="email-html-container">
-              <iframe
-                title="Email Content"
-                className="email-html-iframe"
-                sandbox="allow-same-origin allow-popups"
-                srcDoc={`
-                  <!DOCTYPE html>
-                  <html>
-                    <head>
-                      <meta charset="utf-8">
-                      <style>
-                        body {
-                          margin: 0;
-                          padding: 18px;
-                          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                          font-size: 14.5px;
-                          line-height: 1.6;
-                          color: #1e293b;
-                          background: #ffffff;
-                          word-break: break-word;
-                        }
-                        img { max-width: 100%; height: auto; }
-                        table { max-width: 100%; border-collapse: collapse; }
-                        a { color: #2563eb; }
-                        p { margin-top: 0; margin-bottom: 1em; }
-                      </style>
-                    </head>
-                    <body>
-                      ${activeEmail.body_html}
-                    </body>
-                  </html>
-                `}
-                onLoad={(e) => {
-                  try {
-                    const doc = e.target.contentWindow.document;
-                    const height = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 250);
-                    e.target.style.height = `${height + 25}px`;
-                  } catch (err) {
-                    e.target.style.height = '600px';
-                  }
-                }}
-              />
+              <p className="security-note">External images are blocked. Check the domain before opening a link or image.</p>
+              <div className="safe-message">{formattedBody}</div>
             </div>
           ) : activeEmail?.body ? (
             <div className="email-body-text">

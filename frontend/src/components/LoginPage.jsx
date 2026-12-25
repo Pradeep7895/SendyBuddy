@@ -1,3 +1,4 @@
+import { authorizeGoogle } from '../security.js';
 import React, { useState, useEffect } from 'react';
 import { getAuthUrl } from '../services/api';
 
@@ -32,7 +33,7 @@ export default function LoginPage({ showToast }) {
       if (!result.authorization_url) {
         throw new Error('Google authorization URL was not generated.');
       }
-      window.location.assign(result.authorization_url);
+      authorizeGoogle(result.authorization_url);
     } catch (err) {
       setIsAuthenticating(false);
       setAuthError(err.message || 'Failed to initialize Google Sign-In.');
