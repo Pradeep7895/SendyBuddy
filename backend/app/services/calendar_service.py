@@ -1,3 +1,4 @@
+from backend.app.core.provider_lock import serialized
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
 from googleapiclient.discovery import build
@@ -13,6 +14,7 @@ class GoogleCalendarAPI:
     """
     def __init__(self, gmail: GmailAPI):
         self.gmail = gmail
+        self.provider_lock = gmail.provider_lock
         self.service = None
 
     def _init_service(self):
@@ -25,12 +27,14 @@ class GoogleCalendarAPI:
                 logger.error('Failed to build Google Calendar service')
                 self.service = None
 
+    @serialized
     def ensure_service(self):
         """Re-checks service availability."""
         if not self.service and self.gmail.is_authenticated and self.gmail.creds:
             self._init_service()
         return self.service is not None
 
+    @serialized
     def find_free_busy_slots(
         self,
         time_min: datetime,
@@ -66,6 +70,7 @@ class GoogleCalendarAPI:
             logger.error("Calendar free/busy query failed (%s).", type(e).__name__)
             raise RuntimeError("Calendar availability could not be verified.") from None
 
+    @serialized
     def check_approved_slot_availability(self, start: datetime, end: datetime) -> bool:
         """Return availability only after a successful, complete live free/busy check."""
         if not self.ensure_service():
@@ -87,6 +92,7 @@ class GoogleCalendarAPI:
                 return False
         return True
 
+    @serialized
     def create_calendar_event(
         self,
         summary: str,
@@ -154,6 +160,7 @@ class GoogleCalendarAPI:
             logger.error('Unexpected error in create_calendar_event')
             raise
 
+    @serialized
     def query_upcoming_meetings(self, days: int = 30) -> List[Dict[str, Any]]:
         """Queries upcoming meetings for next N days."""
         now = datetime.now(timezone.utc)

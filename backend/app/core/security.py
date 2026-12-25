@@ -122,7 +122,7 @@ def revoke_auth_session(session_id: str):
         db.commit()
 
 
-async def optional_authenticated_user(request: Request):
+def optional_authenticated_user(request: Request):
     token = request.cookies.get(SESSION_COOKIE)
     if not token or len(token) > 128:
         return None
@@ -155,7 +155,8 @@ async def optional_authenticated_user(request: Request):
 
 
 async def require_authenticated_user(request: Request, response: Response):
-    session = await optional_authenticated_user(request)
+    from starlette.concurrency import run_in_threadpool
+    session = await run_in_threadpool(optional_authenticated_user, request)
     if session is None:
         raise HTTPException(status_code=401, detail="Authentication required.")
     response.headers["Cache-Control"] = "no-store"
@@ -166,8 +167,10 @@ async def require_authenticated_user(request: Request, response: Response):
             csrf_token.encode("utf-8"), session.csrf_token.encode("utf-8")
         ):
             raise HTTPException(status_code=403, detail="Invalid CSRF token or request origin.")
-    account = account_connections.get(session.id)
+    account = await run_in_threadpool(account_connections.get, session.id)
     if account is None or account.subject != session.google_subject:
         raise HTTPException(status_code=401, detail="Authentication required.")
+    from backend.app.core.limits import check_budget
+    check_budget(request, account.subject)
     with account_scope(account):
         yield session

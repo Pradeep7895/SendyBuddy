@@ -20,6 +20,10 @@ async function apiFetch(url, options = {}) {
   if (generation !== sessionGeneration) {
     throw new Error("Session changed during the request.");
   }
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get("Retry-After")) || 60;
+    throw new Error("Request limit reached. Try again in " + seconds + " seconds.");
+  }
   if (response.status === 401) {
     clearClientSession();
     window.dispatchEvent(new Event("sendybuddy:session-expired"));
@@ -27,8 +31,8 @@ async function apiFetch(url, options = {}) {
   return response;
 }
 
-export async function fetchEmails(folder = "inbox", refresh = false) {
-  const refreshParam = refresh ? "&refresh=true" : "";
+export async function fetchEmails(folder = "inbox", refresh = false, cursor = null) {
+  const refreshParam = (refresh ? "&refresh=true" : "") + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
   const res = await apiFetch(`${API_BASE}/api/emails?folder=${folder}${refreshParam}`);
   if (!res.ok) throw new Error(`Failed to fetch emails: ${res.statusText}`);
   return res.json();

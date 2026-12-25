@@ -47,9 +47,7 @@ An AI executive assistant integrating **Gmail**, **Google Calendar API v3**, and
 L3/
 ├── PRD.md                         # Product Requirements Document
 ├── requirements.txt               # Backend dependencies
-├── credentials.json               # Local Google OAuth credentials (ignored)
 ├── .env.example                   # Environment configuration template
-├── .env                           # Local environment config
 ├── README.md                      # Setup and usage guide
 ├── backend/
 │
@@ -118,7 +116,16 @@ L3/
 ### 1. Backend Setup
 
 1. **Configure Environment Variables:**
-   For a new installation, copy .env.example to .env. Configure PostgreSQL authentication locally or set DATABASE_URL in .env to use your existing database. Never commit the local configuration.
+   For a new installation use a fresh Python 3.12 virtual environment and a private data directory. For an existing project .env see Deployment and upgrades below first.
+
+   ~~~powershell
+   python -m pip install -r requirements.lock
+   $homeDir = Join-Path $env:LOCALAPPDATA "SendyBuddy"
+   New-Item -ItemType Directory -Force -Path $homeDir
+   if (!(Test-Path "$homeDir\.env")) { Copy-Item .env.example "$homeDir\.env" }
+   ~~~
+
+   Edit the private .env file. Configure PostgreSQL authentication locally or set DATABASE_URL in .env to use your existing database. Never commit the local configuration.
    ```ini
    GENERATIVE_ENGINE_URL=https://api.openai.com/v1
    GENERATIVE_ENGINE_API_KEY=
@@ -137,7 +144,7 @@ L3/
    - Download OAuth 2.0 Client credentials from [Google Cloud Console](https://console.cloud.google.com/).
    - Add authorized redirect URI: `http://localhost:5173/auth/callback` (the Vite proxy forwards it to FastAPI).
    - For an older Google OAuth client already registered with `http://localhost:8080/`, set `REDIRECT_URI=http://localhost:8080/` in `.env` and run the optional loopback relay with `uvicorn backend.oauth_relay:app --host 127.0.0.1 --port 8080 --no-access-log`. It forwards the callback to the secure application handler on port 5173.
-   - Save the downloaded file as `credentials.json` in the root folder.
+   - Save the downloaded file as `credentials.json` in the same private directory as the .env file.
    - Set `ALLOWED_GOOGLE_EMAILS` to the comma-separated Google accounts permitted to use this installation. The existing `ALLOWED_GOOGLE_EMAIL` setting also remains supported. Login is denied until at least one account is configured.
    - Each verified Google account has its own Gmail and Calendar clients, mailbox cache, task records, sent emails and deletion records. One active browser session is supported per account. Signing in again replaces that account's previous connection. Other accounts remain connected. Restarting the backend requires signing in again.
    - Existing records created before account isolation are retained with unknown ownership and hidden from all mailboxes and task lists. To recover them, set `LEGACY_DATA_OWNER_EMAIL` to their verified original owner's exact email and have that owner sign in. The login assigns previously unowned records to that account without moving records already assigned to another account. Leave the setting empty if ownership is unknown.
@@ -194,10 +201,33 @@ Running AI analysis creates draft replies and reviewable meeting and task propos
 
 Each proposal belongs to the current account and browser session, expires after 15 minutes, and can be approved or dismissed individually. Re-analyzing the same email supersedes its earlier pending proposals. Approval uses the saved arguments, validates them again and claims the action once before execution. Meeting times are shown in UTC, must be within configured weekday business hours, and are checked for availability immediately before booking. An unavailable or occupied calendar blocks the action without choosing a different time. Review and send replies using the existing editable confirmation dialog.
 
+## Deployment and upgrades
+
+Set SENDYBUDDY_HOME to an absolute private directory to override the Windows default above or the Linux XDG data directory (normally ~/.local/share/SendyBuddy). Restrict access to the service user. Keep it outside the repository and web root. Relative OAuth paths and the built-in SQLite filename resolve here.
+
+Legacy installations with a project .env continue to use that directory. **Do not create a second configuration over existing data.** Back up the database and credentials securely, stop all backend and relay processes, and run the following from the project root for the default SQLite layout only.
+
+~~~powershell
+python -m backend.move_runtime
+~~~
+
+The utility asks for MOVE, checks the database, and relocates .env, credentials.json and tasks_fallback.db on the same volume. It refuses existing destination data. Restart the backend, sign in and verify your records. For custom paths or PostgreSQL, configure the private directory manually and keep DATABASE_URL pointed at the original database. Back up before starting an upgraded release. Startup applies ordered migrations in a transaction and records each version in sendy_schema. To roll back a schema change, stop the server and restore the matching database backup and code together.
+
+Use one backend worker. Account connections and sliding rate windows live in process memory. Restarting clears them. Per minute each account gets 90 reads, 30 other writes, 12 AI requests and 10 combined sends or approvals. The client address also has a separate login budget of 20 and a general budget of 240. Respect HTTP 429 and Retry-After. The request cap is 16 MiB for sending (10 MiB decoded attachments) and 1 MiB elsewhere. A reverse proxy should enforce matching limits and trusted forwarding.
+
+Gmail returns up to 50 messages per page by default (limit 1–100). Use Load more or pass next_cursor as the URL-encoded cursor for the same folder. A null cursor ends the list. Search filters loaded rows. Folder totals come from label counts plus local-only messages. Calendar follows all pages for the selected date range.
+
+Direct pins live in requirements.txt and requirements-dev.txt. Regenerate both deployment locks together after dependency changes and run the test suite in a clean environment.
+
+~~~powershell
+uv pip compile requirements.txt --python-version 3.12 --universal --no-header --no-annotate -o requirements.lock
+uv pip compile requirements-dev.txt -c requirements.lock --python-version 3.12 --universal --no-header --no-annotate -o requirements-dev.lock
+~~~
+
 ## Authentication regression tests
 
 ```bash
-python -m pip install -r requirements.txt pytest httpx
+python -m pip install -r requirements-dev.lock
 python -m pytest -q tests
 cd frontend
 npm ci

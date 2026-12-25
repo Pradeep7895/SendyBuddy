@@ -3,7 +3,7 @@ from backend.app.services.operations import complete, digest, reserve
 from fastapi import APIRouter, HTTPException, Query, status
 from backend.app.core.logger import logger
 from backend.app.schemas.email import (
-    ProcessEmailRequest,
+    Folder, MessageId, ProcessEmailRequest,
     ComposeDraftRequest,
     SendEmailRequest,
     TrashEmailsRequest,
@@ -18,64 +18,35 @@ from backend.app.repositories.email_repository import email_db
 
 router = APIRouter(prefix="/api", tags=["Emails & AI Processing"])
 
-def get_folder_emails_combined(folder: str, limit: int = 100, force_refresh: bool = False):
-    """
-    Unified single source of truth for fetching folder emails.
-    Merges database-stored emails with Gmail API,
-    guaranteeing that folder counts and mailbox lists are 100% synchronized.
-    """
-    deleted_ids = set()
-    try:
-        deleted_ids = email_db.get_deleted_email_ids()
-    except Exception as ex_d:
-        logger.warning('Error reading deleted email IDs')
+def mailbox_page(folder, limit, refresh, cursor):
+    # Provider-backed records are receipts. Only local-only rows extend the Gmail list.
+    items = []
+    before = None
+    if cursor and cursor.startswith("db:"):
+        before = int(cursor[3:])
+    else:
+        items, token = get_gmail_service().fetch_page(folder, limit, refresh, cursor[2:] if cursor else None)
+        if token:
+            return items, "g:" + token
+    room = limit - len(items)
+    local = email_db.get_emails_by_folder(folder, room + 1, local_only=True, before=before)
+    if len(local) <= room:
+        return items + local, None
+    boundary = local[room]["db_id"] + 1
+    return items + local[:room], f"db:{boundary}"
 
-    def is_deleted(item: dict) -> bool:
-        if not deleted_ids:
-            return False
-        eid = str(item.get("id") or "")
-        mid = str(item.get("message_id_header") or "")
-        db_id = str(item.get("db_id") or "")
-        return eid in deleted_ids or mid in deleted_ids or f"db-{db_id}" in deleted_ids
-
-    # 1. Fetch from database (recent user/AI sent messages, drafts, etc.)
-    db_emails = email_db.get_emails_by_folder(folder=folder, limit=limit)
-
-    # 2. Fetch from Gmail API with TTL caching
-    service_emails = get_gmail_service().fetch_emails(folder=folder, max_results=limit, force_refresh=force_refresh)
-
-    # 3. Combine: database records take priority at the top
-    seen_ids = set()
-    combined_emails = []
-
-    for e in db_emails:
-        if is_deleted(e):
-            continue
-        ident = e.get("id") or e.get("message_id_header")
-        if ident not in seen_ids:
-            seen_ids.add(ident)
-            combined_emails.append(e)
-
-    for e in service_emails:
-        if is_deleted(e):
-            continue
-        ident = e.get("id") or e.get("message_id_header")
-        if ident not in seen_ids:
-            seen_ids.add(ident)
-            combined_emails.append(e)
-
-    return combined_emails[:limit]
 
 @router.get("/emails")
-async def get_emails(
+def get_emails(
     folder: str = Query("inbox", pattern="^(inbox|sent|drafts|spam|trash)$"),
     limit: int = Query(50, ge=1, le=100),
-    refresh: bool = Query(False)
+    refresh: bool = Query(False),
+    cursor: str | None = Query(None, max_length=2048, pattern=r"^(g:[!-~]+|db:[1-9][0-9]{0,17})$")
 ):
     """Fetch emails by folder: merges database-stored emails with Gmail API."""
     try:
-        emails = get_folder_emails_combined(folder=folder, limit=limit, force_refresh=refresh)
-        return {"folder": folder, "emails": emails, "count": len(emails)}
+        emails, token = mailbox_page(folder, limit, refresh, cursor)
+        return {"folder": folder, "emails": emails, "count": len(emails), "next_cursor": token}
     except Exception as e:
         logger.error('Failed to fetch emails for folder')
         raise HTTPException(
@@ -85,9 +56,13 @@ async def get_emails(
 
 def resolve_owned_email(email_id: str):
     """Resolve an ID only within the authenticated mailbox and database partition."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", email_id):
+        raise HTTPException(422, "Invalid message identifier.")
     if email_id.startswith("db-") or email_id.isdigit():
         local_id = email_id.removeprefix("db-")
-        record = email_db.get_email_by_id(int(local_id)) if local_id.isdigit() else None
+        if email_id.startswith("db-") and len(local_id) > 10:
+            raise HTTPException(status_code=404, detail="Email not found.")
+        record = email_db.get_email_by_id(int(local_id)) if local_id.isdigit() and len(local_id) <= 10 else None
         if record:
             record["has_full_body"] = True
             return record
@@ -106,26 +81,24 @@ def resolve_owned_email(email_id: str):
 
 
 @router.get("/emails/{email_id}")
-async def get_email_detail_endpoint(email_id: str):
+def get_email_detail_endpoint(email_id: MessageId):
     return {"email": resolve_owned_email(email_id)}
 
 
 @router.get("/folder-counts")
-async def get_folder_counts_endpoint():
+def get_folder_counts_endpoint():
     """Returns message counts across all mailboxes, identically matching the email lists."""
     try:
-        folders = ["inbox", "sent", "drafts", "spam", "trash"]
-        counts = {}
-        for f in folders:
-            folder_emails = get_folder_emails_combined(folder=f, limit=50)
-            counts[f] = len(folder_emails)
+        remote = get_gmail_service().get_folder_counts()
+        local = email_db.get_folder_counts(local_only=True)
+        counts = {folder: count + local.get(folder, 0) for folder, count in remote.items()}
         return {"counts": counts}
     except Exception as e:
         logger.error('Error calculating folder counts')
         raise HTTPException(503, "Mailbox counts are unavailable.") from None
 
 @router.post("/process")
-async def process_email_endpoint(payload: ProcessEmailRequest):
+def process_email_endpoint(payload: ProcessEmailRequest):
     """
     Analyze email and register reviewable proposals without executing them.
     """
@@ -163,7 +136,7 @@ async def process_email_endpoint(payload: ProcessEmailRequest):
         )
 
 @router.post("/compose")
-async def compose_email_endpoint(payload: ComposeDraftRequest):
+def compose_email_endpoint(payload: ComposeDraftRequest):
     """Generate AI draft email based on subject, optional context notes, and length preference."""
     try:
         res = smart_reply_generator.compose_draft_from_subject(
@@ -178,7 +151,7 @@ async def compose_email_endpoint(payload: ComposeDraftRequest):
         raise HTTPException(status_code=500, detail="Draft error.")
 
 @router.post("/send")
-async def send_email_endpoint(payload: SendEmailRequest):
+def send_email_endpoint(payload: SendEmailRequest):
     """
     Send composed email via Gmail API and persist to database in Sent folder.
     Guarantees that the email is saved in the database before returning success.
@@ -221,6 +194,10 @@ async def send_email_endpoint(payload: SendEmailRequest):
                     detail="Invalid BCC email address format."
                 )
 
+    if payload.in_reply_to and not payload.subject.lower().startswith("re:"):
+        if len(payload.subject) > 251:
+            raise HTTPException(422, "Reply subject is too long.")
+        payload = payload.model_copy(update={"subject": "Re: " + payload.subject})
     content = payload.model_dump(exclude={"request_id"})
     key, previous = reserve("send", payload.request_id or digest(content), content)
     if previous:
@@ -283,7 +260,7 @@ def handle_trash_email(email_id: str) -> bool:
 
 
 @router.post("/emails/{email_id}/trash")
-async def trash_email_endpoint(email_id: str):
+def trash_email_endpoint(email_id: MessageId):
     """Move a single email to Trash."""
     try:
         handle_trash_email(email_id)
@@ -298,7 +275,7 @@ async def trash_email_endpoint(email_id: str):
         )
 
 @router.post("/emails/trash")
-async def trash_emails_batch_endpoint(payload: TrashEmailsRequest):
+def trash_emails_batch_endpoint(payload: TrashEmailsRequest):
     """Move one or more emails to Trash."""
     try:
         ids_to_trash = []
@@ -332,7 +309,7 @@ async def trash_emails_batch_endpoint(payload: TrashEmailsRequest):
             detail="Failed to move emails to trash."
         )
 
-def handle_restore_email(email_id: str, target_folder: str = "inbox") -> bool:
+def handle_restore_email(email_id: str, target_folder: Folder = "inbox") -> bool:
     record = resolve_owned_email(email_id)
     if record.get("db_id") is not None:
         if not email_db.restore_email(record["db_id"], default_folder=target_folder):
@@ -358,7 +335,7 @@ def handle_delete_permanent(email_id: str) -> bool:
 
 
 @router.post("/emails/{email_id}/restore")
-async def restore_email_endpoint(email_id: str, target_folder: str = "inbox"):
+def restore_email_endpoint(email_id: MessageId, target_folder: Folder = "inbox"):
     """Restore a single email from Trash back to Inbox / target folder."""
     try:
         handle_restore_email(email_id, target_folder)
@@ -378,7 +355,7 @@ async def restore_email_endpoint(email_id: str, target_folder: str = "inbox"):
         )
 
 @router.post("/emails/restore")
-async def restore_emails_batch_endpoint(payload: RestoreEmailsRequest):
+def restore_emails_batch_endpoint(payload: RestoreEmailsRequest):
     """Restore one or more emails from Trash."""
     try:
         ids_to_restore = []
@@ -416,7 +393,7 @@ async def restore_emails_batch_endpoint(payload: RestoreEmailsRequest):
 
 @router.delete("/emails/{email_id}")
 @router.post("/emails/{email_id}/delete-permanent")
-async def delete_email_permanent_endpoint(email_id: str):
+def delete_email_permanent_endpoint(email_id: MessageId):
     """Permanently delete an email."""
     try:
         handle_delete_permanent(email_id)
@@ -435,7 +412,7 @@ async def delete_email_permanent_endpoint(email_id: str):
         )
 
 @router.post("/emails/delete-permanent")
-async def delete_emails_permanent_batch_endpoint(payload: DeleteEmailsRequest):
+def delete_emails_permanent_batch_endpoint(payload: DeleteEmailsRequest):
     """Permanently delete selected emails."""
     try:
         ids_to_delete = []
@@ -472,5 +449,5 @@ async def delete_emails_permanent_batch_endpoint(payload: DeleteEmailsRequest):
 
 @router.delete("/emails/trash/empty")
 @router.post("/emails/trash/empty")
-async def empty_trash_endpoint():
+def empty_trash_endpoint():
     raise HTTPException(status_code=403, detail="Open Gmail Trash to empty your mailbox trash.")

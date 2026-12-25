@@ -70,7 +70,7 @@ class EmailRepository:
         finally:
             session.close()
 
-    def get_emails_by_folder(self, folder: str = "sent", limit: int = 50) -> List[Dict[str, Any]]:
+    def get_emails_by_folder(self, folder: str = "sent", limit: int = 50, *, local_only=False, before=None) -> List[Dict[str, Any]]:
         """Retrieves emails for a given folder ordered by creation date descending."""
         account_id = current_account().subject
         session = self.get_session()
@@ -78,14 +78,16 @@ class EmailRepository:
             records = (
                 session.query(EmailModel)
                 .filter(EmailModel.account_id == account_id, func.lower(EmailModel.folder) == folder.strip().lower())
-                .order_by(EmailModel.created_at.desc())
+                .filter(EmailModel.message_id.is_(None) if local_only else True)
+                .filter(EmailModel.id < before if before else True)
+                .order_by(EmailModel.id.desc())
                 .limit(limit)
                 .all()
             )
             return [e.to_dict() for e in records]
         except Exception as e:
             logger.error('Error querying emails for folder')
-            return []
+            raise
         finally:
             session.close()
 
@@ -102,7 +104,7 @@ class EmailRepository:
         finally:
             session.close()
 
-    def get_folder_counts(self) -> Dict[str, int]:
+    def get_folder_counts(self, *, local_only=False) -> Dict[str, int]:
         """Returns email count per folder from database."""
         account_id = current_account().subject
         session = self.get_session()
@@ -111,6 +113,7 @@ class EmailRepository:
             results = (
                 session.query(EmailModel.folder, func.count(EmailModel.id))
                 .filter(EmailModel.account_id == account_id)
+                .filter(EmailModel.message_id.is_(None) if local_only else True)
                 .group_by(EmailModel.folder)
                 .all()
             )
@@ -119,7 +122,7 @@ class EmailRepository:
             return counts
         except Exception as e:
             logger.error('Error fetching folder counts')
-            return counts
+            raise
         finally:
             session.close()
 
