@@ -51,11 +51,20 @@ def auth_provider(monkeypatch):
     from backend.app.services.calendar_service import GoogleCalendarAPI
     from backend.app.services.account_connections import account_connections
     from backend.app.api.endpoints import auth
-    from backend.app.models.ai_action import OperationClaim
+    from backend.app.models.ai_action import OperationClaim, SendOperation, SendContentGuard, ActionEffect, AIAction
     from backend.app.database.session import db_manager
+    from backend.app.models.email import EmailModel, DeletedEmailModel
+    from backend.app.models.task import TaskModel
 
     with db_manager.get_session() as db:
+        db.query(EmailModel).delete()
+        db.query(DeletedEmailModel).delete()
+        db.query(TaskModel).delete()
         db.query(OperationClaim).delete()
+        db.query(SendContentGuard).delete()
+        db.query(SendOperation).delete()
+        db.query(ActionEffect).delete()
+        db.query(AIAction).delete()
         db.commit()
 
     for session_id in list(account_connections._connections):

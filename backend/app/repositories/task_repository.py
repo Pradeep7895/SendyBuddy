@@ -5,6 +5,7 @@ from backend.app.core.logger import logger
 from backend.app.core.account_context import current_account
 from backend.app.database.session import db_manager
 from backend.app.models.task import TaskModel
+from backend.app.core.exceptions import RepositoryUnavailableError
 
 class TaskDatabase:
     """
@@ -79,7 +80,7 @@ class TaskDatabase:
             return [t.to_dict() for t in tasks]
         except Exception as e:
             logger.error('Error fetching tasks')
-            return []
+            raise RepositoryUnavailableError("Tasks are temporarily unavailable.") from None
         finally:
             session.close()
 
@@ -92,7 +93,7 @@ class TaskDatabase:
             return task.to_dict() if task else None
         except Exception as e:
             logger.error('Error retrieving')
-            return None
+            raise RepositoryUnavailableError("Task could not be retrieved.") from None
         finally:
             session.close()
 
@@ -136,7 +137,7 @@ class TaskDatabase:
         except Exception as e:
             session.rollback()
             logger.error('Error deleting')
-            return False
+            raise RepositoryUnavailableError("Task could not be deleted.") from None
         finally:
             session.close()
 

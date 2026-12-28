@@ -124,6 +124,9 @@ export default function AnalysisCards({ analysisResult, onOpenReply, onActionDec
                   <dl className="proposal-details">
                     <dt>Starts (UTC)</dt><dd>{new Date(data.start).toLocaleString('en-GB', {timeZone: 'UTC'})}</dd>
                     <dt>Ends (UTC)</dt><dd>{new Date(data.end).toLocaleString('en-GB', {timeZone: 'UTC'})}</dd>
+                    <dt>Your timezone</dt><dd>{Intl.DateTimeFormat().resolvedOptions().timeZone}</dd>
+                    <dt>Starts (your time)</dt><dd>{new Date(data.start).toLocaleString()}</dd>
+                    <dt>Ends (your time)</dt><dd>{new Date(data.end).toLocaleString()}</dd>
                     <dt>Attendees receiving invitations</dt><dd>{data.attendees.join(', ')}</dd>
                     <dt>Location</dt><dd>{data.location}</dd>
                     {data.location.toLowerCase() === 'google meet' && <><dt>Video conference</dt><dd>A Google Meet link will be requested</dd></>}

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from backend.app.graph.state import EmailAgentState
 from backend.app.schemas.action import EMAIL_PATTERN, MeetingProposal, TaskProposal
+from backend.app.services.meeting_timezone import meeting_zone
 
 
 def propose_actions_node(state: EmailAgentState):
@@ -30,11 +31,7 @@ def propose_actions_node(state: EmailAgentState):
                     or type(duration) is not int or not 1 <= duration <= 480):
                 raise ValueError("A unique date, time and valid duration are required.")
             text = state.get("subject", "") + " " + state.get("body", "")
-            zones = set(re.findall(r"\b[A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?\b|\b(?:UTC|GMT|IST|[ECMP][DS]T|CET|CEST|BST|JST|AEST)\b", text))
-            if len(zones) > 1 or re.search(r"(?:UTC|GMT|\d{2}:\d{2})\s*[+-]\d", text):
-                raise ValueError("Ambiguous timezone.")
-            name = next(iter(zones), settings.TIMEZONE)
-            zone = ZoneInfo(name)
+            zone = meeting_zone(text, settings.TIMEZONE)
             local = datetime.fromisoformat(f"{dates[0]}T{times[0]}:00").replace(tzinfo=zone)
             if local.utcoffset() != local.replace(fold=1).utcoffset():
                 raise ValueError("Ambiguous or nonexistent local time.")

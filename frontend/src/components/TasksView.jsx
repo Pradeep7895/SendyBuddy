@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { fetchTasks, updateTask, deleteTask } from '../services/api';
 
 export default function TasksView({ showToast }) {
@@ -7,21 +7,29 @@ export default function TasksView({ showToast }) {
   const [isLoading, setIsLoading] = useState(true);
   const [taskToDelete, setTaskToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const requestNumber = useRef(0);
 
   const loadTasks = async () => {
+    const request = ++requestNumber.current;
     setIsLoading(true);
     try {
       const data = await fetchTasks(filterStatus || null);
+      if (request !== requestNumber.current) return;
       setTasks(data.tasks || []);
+      setLoadError(false);
     } catch (err) {
+      if (request !== requestNumber.current) return;
+      setLoadError(true);
       showToast(`Failed to load tasks: ${err.message}`, 'error');
     } finally {
-      setIsLoading(false);
+      if (request === requestNumber.current) setIsLoading(false);
     }
   };
 
   useEffect(() => {
     loadTasks();
+    return () => { requestNumber.current += 1; };
   }, [filterStatus]);
 
   const handleToggleStatus = async (task) => {
@@ -76,12 +84,16 @@ export default function TasksView({ showToast }) {
         </div>
       </div>
 
+      {loadError && <div role="alert">
+        Tasks could not be refreshed. Any displayed tasks are from the last successful load and may use a previous filter.
+        <button onClick={loadTasks} disabled={isLoading}>Retry</button>
+      </div>}
       {isLoading ? (
         <div className="loading-state">
           <div className="spinner"></div>
           <p>Querying PostgreSQL Database...</p>
         </div>
-      ) : tasks.length === 0 ? (
+      ) : tasks.length === 0 && loadError ? null : tasks.length === 0 ? (
         <div className="empty-state">
           <span className="empty-icon">📝</span>
           <h4>No Tasks Logged</h4>

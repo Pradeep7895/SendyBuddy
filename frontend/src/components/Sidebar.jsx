@@ -1,4 +1,5 @@
 import React from 'react';
+import { deleteLocalHistory } from '../services/api';
 
 export default function Sidebar({
   activeFolder,
@@ -14,6 +15,20 @@ export default function Sidebar({
   onPrivacy,
   onLogout
 }) {
+  const [deletingHistory, setDeletingHistory] = React.useState(false);
+  const [historyError, setHistoryError] = React.useState('');
+  const clearHistory = async () => {
+    if (!window.confirm('Delete this account’s locally stored email copies and AI analysis? Gmail originals, calendar events and tasks remain. You will be signed out. Minimal duplicate-operation records are retained.')) return;
+    setDeletingHistory(true);
+    setHistoryError('');
+    try {
+      await deleteLocalHistory();
+      window.location.reload();
+    } catch (error) {
+      setHistoryError(error.message);
+      setDeletingHistory(false);
+    }
+  };
   const folders = [
     { id: 'inbox', label: 'Inbox', icon: '📥' },
     { id: 'sent', label: 'Sent', icon: '📤' },
@@ -47,6 +62,9 @@ export default function Sidebar({
 
       <nav className="sidebar-nav">
         <ul className="folder-list">
+          <li><button className={`folder-item ${activeView === 'delivery' ? 'active' : ''}`} onClick={() => onSelectView('delivery')}>
+            <span className="folder-label">Delivery status</span>
+          </button></li>
           {/* Inbox */}
           <li>
             <button
@@ -136,6 +154,11 @@ export default function Sidebar({
       </nav>
 
       <div className="sidebar-footer">
+        <p>Local email and AI history expires after 30 days.</p>
+        <button type="button" className="privacy-button" disabled={deletingHistory} onClick={clearHistory}>
+          {deletingHistory ? 'Deleting local history…' : 'Delete local history'}
+        </button>
+        {historyError && <p role="alert">{historyError}</p>}
         <button className="privacy-button" type="button" onClick={onPrivacy}>Hide workspace</button>
         <div className="sidebar-profile-card">
           <div className="profile-section-title">Profile</div>

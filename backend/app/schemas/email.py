@@ -1,6 +1,6 @@
 import base64
 from typing import Annotated, Optional, Dict, Any, List, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, StrictBool
 
 MessageId = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[a-zA-Z0-9_-]+$")]
 Header = Annotated[str, Field(max_length=255, pattern=r"^[^\x00-\x1f\x7f]*$")]
@@ -8,6 +8,7 @@ Folder = Literal["inbox", "sent", "drafts", "spam"]
 
 
 class ProcessEmailRequest(BaseModel):
+    external_ai_consent: StrictBool = False
     email_id: Optional[MessageId] = None
     email_data: Optional[Dict[str, Any]] = None
     auto_send: Literal[False] = False
@@ -22,6 +23,7 @@ class ProcessEmailRequest(BaseModel):
         return data
 
 class ComposeDraftRequest(BaseModel):
+    external_ai_consent: StrictBool = False
     subject: Header = Field(..., description="Email subject")
     recipient: Optional[Header] = Field(None, max_length=255)
     notes: Optional[str] = Field(None, max_length=10000)
@@ -39,6 +41,7 @@ class Attachment(BaseModel):
 
 
 class SendEmailRequest(BaseModel):
+    resend_of: Optional[str] = Field(None, pattern=r'^[a-f0-9]{64}$')
     request_id: Optional[str] = Field(None, min_length=1, max_length=100)
     to: Header = Field(..., description="Recipient email address")
     subject: Header = Field(..., description="Email subject")
@@ -67,7 +70,7 @@ class TrashEmailsRequest(BaseModel):
 class RestoreEmailsRequest(BaseModel):
     email_ids: Optional[List[MessageId]] = Field(None, max_length=100)
     email_id: Optional[MessageId] = None
-    target_folder: Folder = "inbox"
+    target_folder: Literal['original'] = 'original'
 
 class DeleteEmailsRequest(BaseModel):
     email_ids: Optional[List[MessageId]] = Field(None, max_length=100)

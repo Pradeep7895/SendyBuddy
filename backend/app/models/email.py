@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy import Column, Integer, String, Text, DateTime, UniqueConstraint
-from backend.app.database.session import Base
+from backend.app.database.base import Base
 
 class EmailModel(Base):
     """
@@ -36,6 +36,7 @@ class EmailModel(Base):
         return {
             "id": f"db-{self.id}",
             "db_id": self.id,
+            "can_delete_local": True,
             "thread_id": self.thread_id or f"thread-db-{self.id}",
             "folder": self.folder,
             "subject": self.subject,

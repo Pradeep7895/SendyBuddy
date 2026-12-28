@@ -4,6 +4,8 @@ from openai import OpenAI, APIConnectionError, RateLimitError, APIError
 from backend.app.core.config import settings
 from backend.app.core.logger import logger
 from backend.app.core.exceptions import AIUnavailableError
+from backend.app.core.ai_privacy import approved_destination, external_ai_allowed
+import httpx
 
 class GenerativeEngineClient:
     """
@@ -19,7 +21,7 @@ class GenerativeEngineClient:
 
     def _init_client(self):
         """Initializes the OpenAI client with company generative engine credentials."""
-        if not self.api_key or self.api_key.strip() == "":
+        if not approved_destination():
             logger.warning("No GENERATIVE_ENGINE_API_KEY provided in .env. AI calls will fall back to regex/heuristics.")
             self._client = None
             return
@@ -28,7 +30,8 @@ class GenerativeEngineClient:
             self._client = OpenAI(
                 base_url=self.base_url,
                 api_key=self.api_key,
-                timeout=15.0  # Resilient 15s timeout
+                timeout=15.0,
+                http_client=httpx.Client(follow_redirects=False)
             )
             logger.info('Generative Engine client initialized')
         except Exception as e:
@@ -37,7 +40,7 @@ class GenerativeEngineClient:
 
     def is_configured(self) -> bool:
         """Returns True if the client is initialized with an API key."""
-        return self._client is not None
+        return self._client is not None and approved_destination() is not None
 
     def generate(
         self,
@@ -50,7 +53,7 @@ class GenerativeEngineClient:
         Executes a chat completion call.
         Raises AIUnavailableError on failure so caller can trigger regex fallback.
         """
-        if not self._client:
+        if not external_ai_allowed() or not self._client or self.base_url != settings.GENERATIVE_ENGINE_URL:
             raise AIUnavailableError("Generative Engine client is not configured (missing API key).")
 
         try:

@@ -1,12 +1,14 @@
 import { AccountEmail } from './ReviewNotice';
 import { useIdleGuard } from './useIdleGuard';
 import { authorizeGoogle } from './security.js';
+import { confirmedIds, summarizeOutcomes } from './mailboxOutcomes.js';
 import React, { useState, useEffect, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import EmailList from './components/EmailList';
 import EmailDetail from './components/EmailDetail';
 import ScheduledMeetings from './components/ScheduledMeetings';
 import TasksView from './components/TasksView';
+import DeliveryStatus from './components/DeliveryStatus';
 import ComposeModal from './components/ComposeModal';
 import Toast from './components/Toast';
 import LoginPage from './components/LoginPage';
@@ -34,6 +36,7 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [userProfile, setUserProfile] = useState(null);
+  const sessionEpochRef = useRef(0);
   const [meetings, setMeetings] = useState(null);
   const [calendarError, setCalendarError] = useState(false);
   const [calendarRevision, setCalendarRevision] = useState(0);
@@ -53,6 +56,11 @@ export default function App() {
   }, [isAuthenticated, calendarRevision]);
 
   const [activeFolder, setActiveFolder] = useState('inbox');
+  const activeFolderRef = useRef(activeFolder);
+  activeFolderRef.current = activeFolder;
+  const mailboxBusyRef = useRef(false);
+  const [mailboxBusy, setMailboxBusy] = useState(false);
+  const [mailboxReport, setMailboxReport] = useState(null);
   const [activeView, setActiveView] = useState('emails'); // 'emails' | 'meetings' | 'tasks'
   const [nextCursor, setNextCursor] = useState(null);
   const [emails, setEmails] = useState([]);
@@ -180,6 +188,7 @@ export default function App() {
   };
 
   const resetAuthentication = () => {
+    sessionEpochRef.current += 1;
     clearClientSession();
     activeRequestIdRef.current += 1;
     folderCacheRef.current = {};
@@ -191,6 +200,7 @@ export default function App() {
     setFolderCache({});
     setSelectedEmail(null);
     setAnalysisResults({});
+    setMailboxReport(null);
     setFolderCounts({ inbox: 0, sent: 0, drafts: 0, spam: 0, trash: 0, tasks: 0 });
     setIsEmailLoading(false);
     setIsBackgroundFetching(false);
@@ -380,140 +390,57 @@ export default function App() {
     }
   };
 
-  const handleMoveToTrash = async (emailIds) => {
-    const ids = Array.isArray(emailIds) ? emailIds : [emailIds];
-    if (ids.length === 0) return;
-
-    const idSet = new Set(ids);
-
-    // Optimistically remove from current list and update cache
-    setEmails((prev) => prev.filter((e) => !idSet.has(e.id)));
-    setFolderCache((prev) => {
-      const currentList = prev[activeFolder] || [];
-      const updatedList = currentList.filter((e) => !idSet.has(e.id));
-      const removedItems = currentList.filter((e) => idSet.has(e.id)).map((e) => ({ ...e, folder: 'trash' }));
-      const trashList = prev.trash || [];
-      return {
-        ...prev,
-        [activeFolder]: updatedList,
-        trash: [...removedItems, ...trashList.filter((e) => !idSet.has(e.id))]
-      };
-    });
-
-    // Update counts optimistically
-    setFolderCounts((prev) => ({
-      ...prev,
-      [activeFolder]: Math.max(0, (prev[activeFolder] || 0) - ids.length),
-      trash: (prev.trash || 0) + ids.length
-    }));
-
-    // If currently reading one of the trashed emails, return to list view
-    if (selectedEmail && idSet.has(selectedEmail.id)) {
-      setSelectedEmail(null);
-    }
-
+  const mutateMailbox = async (operation, emailIds) => {
+    if (mailboxBusyRef.current) return null;
+    const ids = [...new Set(Array.isArray(emailIds) ? emailIds : [emailIds])];
+    if (!ids.length) return null;
+    mailboxBusyRef.current = true;
+    setMailboxBusy(true);
+    activeRequestIdRef.current += 1;
+    const folder = activeFolderRef.current;
+    const session = sessionEpochRef.current;
+    let result;
     try {
-      await moveToTrash(ids);
-      const msg = ids.length === 1 ? 'Email moved to Trash.' : `${ids.length} emails moved to Trash.`;
-      showToast(msg, 'success');
-    } catch (err) {
-      setFolderCache({});
-      showToast(`Failed to move to Trash: ${err.message}`, 'error');
-      loadFolderEmails(activeFolder, true);
+      const methods = { trash: moveToTrash, restore: restoreEmail, delete: deletePermanently };
+      result = await methods[operation](ids);
+    } catch (error) {
+      result = { outcomes: ids.map(email_id => ({ email_id, status: 'unconfirmed', retryable: true,
+        message: 'Outcome unavailable. Refresh the mailbox before retrying.' })) };
     } finally {
-      refreshFolderCounts();
+      mailboxBusyRef.current = false;
+      setMailboxBusy(false);
     }
-  };
-
-  const handleRestoreEmail = async (emailIds, targetFolder = 'inbox') => {
-    const ids = Array.isArray(emailIds) ? emailIds : [emailIds];
-    if (ids.length === 0) return;
-
-    const idSet = new Set(ids);
-
-    // Optimistically update lists and cache
-    setEmails((prev) => prev.filter((e) => !idSet.has(e.id)));
-    setFolderCache((prev) => {
-      const trashList = prev.trash || [];
-      const restoredItems = trashList
-        .filter((e) => idSet.has(e.id))
-        .map((e) => ({ ...e, folder: e.sender === 'me' ? 'sent' : targetFolder }));
-      const remainingTrash = trashList.filter((e) => !idSet.has(e.id));
-      const targetList = prev[targetFolder] || [];
-      return {
-        ...prev,
-        trash: remainingTrash,
-        [targetFolder]: [...restoredItems, ...targetList.filter((e) => !idSet.has(e.id))]
-      };
+    if (session !== sessionEpochRef.current) return null;
+    const confirmed = confirmedIds(result);
+    const summary = summarizeOutcomes(result);
+    setMailboxReport({ operation, ...result, ...summary,
+      outcomes: result.outcomes.map(row => ({...row, label: emails.find(email => email.id === row.email_id)?.subject || 'Selected message'})) });
+    // No optimistic mutation: retain every item without a confirmed outcome.
+    if (activeFolderRef.current === folder) {
+      activeRequestIdRef.current += 1;
+      setEmails(previous => previous.filter(email => !confirmed.has(email.id)));
+      setIsEmailLoading(false);
+      setIsBackgroundFetching(false);
+    }
+    setSelectedEmail(previous => confirmed.has(previous?.id) ? null : previous);
+    setFolderCache(previous => {
+      const updated = Object.fromEntries(Object.entries(previous).map(([name, items]) =>
+        [name, items.filter(email => !confirmed.has(email.id))]));
+      folderCacheRef.current = updated;
+      return updated;
     });
-
-    // Optimistically update counts
-    setFolderCounts((prev) => ({
-      ...prev,
-      trash: Math.max(0, (prev.trash || 0) - ids.length),
-      [targetFolder]: (prev[targetFolder] || 0) + ids.length
-    }));
-
-    if (selectedEmail && idSet.has(selectedEmail.id)) {
-      setSelectedEmail(null);
-    }
-
-    try {
-      await restoreEmail(ids, targetFolder);
-      const msg = ids.length === 1 ? 'Email restored to Inbox.' : `${ids.length} emails restored to Inbox.`;
-      showToast(msg, 'success');
-    } catch (err) {
-      setFolderCache({});
-      showToast(`Failed to restore email: ${err.message}`, 'error');
-      loadFolderEmails('trash', true);
-    } finally {
-      refreshFolderCounts();
-    }
+    await refreshFolderCounts();
+    return result;
   };
-
-  const handleDeletePermanently = async (emailIds) => {
-    const ids = Array.isArray(emailIds) ? emailIds : [emailIds];
-    if (ids.length === 0) return;
-
-    const idSet = new Set(ids);
-
-    // Optimistically remove from trash
-    setEmails((prev) => prev.filter((e) => !idSet.has(e.id)));
-    setFolderCache((prev) => {
-      const trashList = prev.trash || [];
-      return {
-        ...prev,
-        trash: trashList.filter((e) => !idSet.has(e.id))
-      };
-    });
-
-    setFolderCounts((prev) => ({
-      ...prev,
-      trash: Math.max(0, (prev.trash || 0) - ids.length)
-    }));
-
-    if (selectedEmail && idSet.has(selectedEmail.id)) {
-      setSelectedEmail(null);
-    }
-
-    try {
-      await deletePermanently(ids);
-      const msg = ids.length === 1 ? 'Email permanently deleted.' : `${ids.length} emails permanently deleted.`;
-      showToast(msg, 'success');
-    } catch (err) {
-      setFolderCache({});
-      showToast(`Failed to delete email: ${err.message}`, 'error');
-      loadFolderEmails('trash', true);
-    } finally {
-      refreshFolderCounts();
-    }
-  };
+  const handleMoveToTrash = ids => mutateMailbox('trash', ids);
+  const handleRestoreEmail = ids => mutateMailbox('restore', ids);
+  const handleDeletePermanently = ids => mutateMailbox('delete', ids);
 
   if (isAuthChecking) {
     return (
       <div className="auth-splash-screen">
         <div className="auth-splash-card">
-          <div className="auth-splash-logo">✨</div>
+          <div className="auth-splash-logo">âœ¨</div>
           <h2 className="auth-splash-title">SendyBuddy</h2>
           <p className="auth-splash-sub">Verifying Google authentication session...</p>
           <div className="auth-splash-spinner"></div>
@@ -560,10 +487,23 @@ export default function App() {
         onLogout={handleLogout}
       />
 
+      {mailboxReport && <section role="status" className="mailbox-outcomes">
+        <p>{mailboxReport.confirmed} confirmed; {mailboxReport.unresolved} unconfirmed or rejected.
+          {mailboxReport.operation === 'restore' && mailboxReport.folders.length > 0 &&
+            ` Restored locations: ${mailboxReport.folders.join(', ')}.`}</p>
+        <ul>{mailboxReport.outcomes.filter(row => row.status !== 'confirmed').map(row =>
+          <li key={row.email_id}>{row.label}: {row.message}</li>)}</ul>
+        {mailboxReport.retryIds.length > 0 && <button disabled={mailboxBusy}
+          onClick={() => mutateMailbox(mailboxReport.operation, mailboxReport.retryIds)}>Retry unconfirmed items only</button>}
+        <button onClick={() => setMailboxReport(null)}>Dismiss results</button>
+      </section>}
+
       {/* Main Working View (Gmail workflow: Email List OR Full-screen Email Detail) */}
+      {activeView === 'delivery' && <DeliveryStatus />}
       {activeView === 'emails' && (
         !selectedEmail ? (
           <EmailList
+            key={activeFolder}
             emails={emails}
             onSelectEmail={handleSelectEmail}
             isLoading={isEmailLoading}
@@ -571,6 +511,7 @@ export default function App() {
             onLoadMore={nextCursor && !isBackgroundFetching ? () => loadFolderEmails(activeFolder, false, nextCursor) : null}
             onRefresh={() => Promise.all([loadFolderEmails(activeFolder, true), refreshFolderCounts()])}
             folderName={activeFolder}
+            mailboxBusy={mailboxBusy}
             onMoveToTrash={handleMoveToTrash}
             onRestoreEmail={handleRestoreEmail}
             onDeletePermanently={handleDeletePermanently}
@@ -587,6 +528,7 @@ export default function App() {
             onReplyClick={() => setIsComposeOpen(true)}
             onEmailSent={handleEmailSent}
             showToast={showToast}
+            mailboxBusy={mailboxBusy}
             onMoveToTrash={handleMoveToTrash}
             onRestoreEmail={handleRestoreEmail}
             onDeletePermanently={handleDeletePermanently}

@@ -100,7 +100,7 @@ class EmailRepository:
             return record.to_dict() if record else None
         except Exception as e:
             logger.error('Error fetching email')
-            return None
+            raise
         finally:
             session.close()
 
@@ -140,7 +140,7 @@ class EmailRepository:
         except Exception as e:
             session.rollback()
             logger.error('Error deleting email')
-            return False
+            raise
         finally:
             session.close()
 
@@ -158,7 +158,7 @@ class EmailRepository:
         except Exception as e:
             session.rollback()
             logger.error('Error updating folder for email')
-            return False
+            raise
         finally:
             session.close()
 
@@ -179,7 +179,7 @@ class EmailRepository:
         except Exception as e:
             session.rollback()
             logger.error('Error restoring email')
-            return False
+            raise
         finally:
             session.close()
 

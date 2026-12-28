@@ -24,7 +24,22 @@ def frontend_origin(value: str) -> str:
         raise ValueError("APP_ORIGIN must be one explicit HTTP or HTTPS origin.")
     return origin
 
+
+def validate_production_origin(environment, origin, callback):
+    if environment not in {'development', 'production'}:
+        raise ValueError('APP_ENV must be development or production.')
+    if environment == 'production':
+        parsed = urlsplit(frontend_origin(origin))
+        if parsed.scheme != 'https' or parsed.hostname in {'localhost', '127.0.0.1', '::1'}:
+            raise ValueError('Production requires an explicit public HTTPS origin.')
+        if callback != origin.rstrip('/') + '/auth/callback':
+            raise ValueError('Production callback must match the application HTTPS origin.')
+
 class Settings:
+    APP_ENV: str = os.getenv('APP_ENV', 'development')
+    DATABASE_AUTO_MIGRATE: bool = os.getenv('DATABASE_AUTO_MIGRATE', 'false' if APP_ENV == 'production' else 'true').lower() == 'true'
+    EXTERNAL_AI_ENABLED: bool = os.getenv("EXTERNAL_AI_ENABLED", "false").lower() == "true"
+    EXTERNAL_AI_ALLOWED_ORIGINS: str = os.getenv("EXTERNAL_AI_ALLOWED_ORIGINS", "")
     # Project Info
     PROJECT_NAME: str = "SendyBuddy"
     VERSION: str = "1.0.0"
@@ -57,6 +72,7 @@ class Settings:
     TIMEZONE: str = os.getenv("TIMEZONE", "UTC")
 
 settings = Settings()
+validate_production_origin(settings.APP_ENV, settings.APP_ORIGIN, settings.REDIRECT_URI)
 
 
 def allowed_google_emails() -> set[str]:

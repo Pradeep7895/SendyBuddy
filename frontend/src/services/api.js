@@ -1,3 +1,4 @@
+import { consentToExternalAI } from '../aiPrivacy.js';
 const API_BASE = ""; // Relative path leveraging Vite proxy
 let csrfToken = null;
 let sessionMarker = null;
@@ -50,11 +51,21 @@ export async function fetchFolderCounts() {
   return res.json();
 }
 
+async function requestAIConsent(purpose) {
+  const generation = sessionGeneration;
+  const response = await apiFetch('/auth/status');
+  if (!response.ok) throw new Error('Could not check AI privacy settings.');
+  const status = await response.json();
+  if (generation !== sessionGeneration) throw new Error('Session changed during the request.');
+  return consentToExternalAI(status, purpose, (message) => window.confirm(message));
+}
+
 export async function processEmail(emailData) {
+  const external_ai_consent = await requestAIConsent('analysis');
   const res = await apiFetch(`${API_BASE}/api/process`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(emailData.id ? { email_id: emailData.id } : { email_data: emailData })
+    body: JSON.stringify({ ...(emailData.id ? { email_id: emailData.id } : { email_data: emailData }), external_ai_consent })
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -114,10 +125,11 @@ export async function fetchScheduledMeetings(days = 30) {
 }
 
 export async function composeDraft(subject, recipient = "", notes = "", length = "medium") {
+  const external_ai_consent = await requestAIConsent('compose');
   const res = await apiFetch(`${API_BASE}/api/compose`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ subject, recipient, notes, length })
+    body: JSON.stringify({ subject, recipient, notes, length, external_ai_consent })
   });
   if (!res.ok) throw new Error("Failed to generate draft");
   return res.json();
@@ -143,14 +155,30 @@ export async function sendEmail(payload) {
   const storageKey = "pending-send:" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   const requestId = window.sessionStorage?.getItem(storageKey) || crypto.randomUUID();
   window.sessionStorage?.setItem(storageKey, requestId);
-  const res = await apiFetch(`${API_BASE}/api/send`, {
+  let res = await apiFetch(`${API_BASE}/api/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...payload, request_id: requestId })
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "Failed to send email");
+    const detail = errorData.detail;
+    const notDispatched = detail?.status === 'failed';
+    if (res.status === 409 && (notDispatched || (detail?.code === 'already_sent' && window.confirm(
+      'An identical message was already confirmed as sent. Do you want to send another copy?')))) {
+      const nextId = crypto.randomUUID();
+      window.sessionStorage?.setItem(storageKey, nextId);
+      res = await apiFetch(`${API_BASE}/api/send`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, request_id: nextId, ...(notDispatched ? {} : { resend_of: detail.operation_id }) })
+      });
+      if (!res.ok) {
+        const failure = await res.json().catch(() => ({}));
+        throw new Error(failure.detail?.message || failure.detail || 'Send could not be confirmed. Check Delivery status.');
+      }
+    } else {
+      throw new Error(detail?.message || detail || "Failed to send email");
+    }
   }
   const result = await res.json();
   window.sessionStorage?.removeItem(storageKey);
@@ -161,6 +189,45 @@ export async function getAuthStatus() {
   const res = await apiFetch(`${API_BASE}/auth/status`);
   if (!res.ok) throw new Error("Failed to get auth status");
   return res.json();
+}
+
+export async function fetchSendOperations() {
+  const response = await apiFetch('/api/send-operations');
+  if (!response.ok) throw new Error('Delivery status is unavailable.');
+  return response.json();
+}
+
+export async function fetchActionHistory() {
+  const response = await apiFetch('/api/ai-actions');
+  if (!response.ok) throw new Error('Action history is unavailable.');
+  return response.json();
+}
+
+export async function reconcileAction(actionId) {
+  const response = await apiFetch(`/api/ai-actions/${encodeURIComponent(actionId)}/reconcile`, { method: 'POST' });
+  if (!response.ok) throw new Error('Action outcome could not be verified. No action was repeated.');
+  return response.json();
+}
+
+export async function reconcileSend(operationId) {
+  const response = await apiFetch(`/api/send-operations/${encodeURIComponent(operationId)}/reconcile`, { method: 'POST' });
+  if (!response.ok) throw new Error('Gmail outcome could not be verified. No message was resent.');
+  return response.json();
+}
+
+export async function deleteLocalHistory() {
+  const response = await apiFetch('/api/privacy/local-history', {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmed: true })
+  });
+  if (!response.ok) throw new Error('Local history deletion could not be confirmed. Please retry.');
+  try {
+    if (window.localStorage?.getItem(SESSION_MARKER_KEY) === sessionMarker) {
+      window.localStorage.removeItem(SESSION_MARKER_KEY);
+    }
+  } catch { /* Backend session revocation still prevents access. */ }
+  clearClientSession();
+  return response.json();
 }
 
 export async function getAuthUrl() {
@@ -225,12 +292,12 @@ export async function moveToTrash(emailIds) {
   return res.json();
 }
 
-export async function restoreEmail(emailIds, targetFolder = "inbox") {
+export async function restoreEmail(emailIds) {
   const ids = Array.isArray(emailIds) ? emailIds : [emailIds];
   const res = await apiFetch(`${API_BASE}/api/emails/restore`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email_ids: ids, target_folder: targetFolder })
+    body: JSON.stringify({ email_ids: ids, target_folder: 'original' })
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));

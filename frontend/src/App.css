@@ -3223,3 +3223,39 @@
   color: #dc2626;
 }
 
+.mailbox-outcomes {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  max-width: min(480px, calc(100vw - 48px));
+  max-height: 35vh;
+  overflow: auto;
+  z-index: 1000;
+  background: #fff;
+  color: #1f2937;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: 0 4px 16px #0002;
+}
+
+.gmail-toolbar a.toolbar-btn {
+  width: auto;
+  min-width: max-content;
+  white-space: nowrap;
+  text-decoration: none;
+  padding: 0 10px;
+}
+
+.mailbox-outcomes button {
+  margin: 6px 8px 0 0;
+  padding: 7px 10px;
+  border: 1px solid #93c5fd;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1e40af;
+  cursor: pointer;
+}
+
+.mailbox-outcomes button:disabled { opacity: .6; cursor: wait; }
+

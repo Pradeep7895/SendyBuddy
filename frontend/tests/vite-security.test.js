@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
@@ -24,12 +23,14 @@ function get(address, path, headers = {}) {
 }
 
 function fsUrl(path) {
-  return '/@fs/' + encodeURI(path.replaceAll('\\', '/').replace(/^\//, ''));
+  return '/@fs/' + encodeURI(path.replaceAll('\\', '/').replace(/^\//, '')).replaceAll('#', '%23').replaceAll('?', '%3F');
 }
 
 test('patched development server binds locally and protects files while serving React', async (t) => {
   const inside = await mkdtemp(join(root, '.vite-canary-'));
-  const outside = await mkdtemp(join(tmpdir(), 'sendybuddy-vite-canary-'));
+  // Keep a real sibling of the allowed frontend root. Some Windows sandbox
+  // temporary directories have virtual paths containing URL fragment markers.
+  const outside = await mkdtemp(join(dirname(root.replace(/[\\/]$/, '')), '.vite-canary-outside-'));
   const allowed = join(inside, 'allowed.txt');
   const token = join(inside, 'token.pickle');
   const credentials = join(inside, 'credentials.json');
