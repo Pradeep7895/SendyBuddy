@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from asyncio import Lock
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -14,6 +15,7 @@ class AccountContext:
     session_id: str
     gmail: "GmailAPI"
     calendar: "GoogleCalendarAPI"
+    write_lock: Lock = field(default_factory=Lock, compare=False, repr=False)
 
 
 _account: ContextVar[AccountContext | None] = ContextVar("account", default=None)

@@ -19,7 +19,7 @@ def get_tasks(
         return {"tasks": tasks, "count": len(tasks)}
     except Exception as e:
         logger.error('Database error in get_tasks')
-        raise HTTPException(status_code=500, detail="Database error.")
+        raise HTTPException(status_code=503, detail="Tasks are temporarily unavailable. Please retry.") from None
 
 @router.post("")
 def create_task_endpoint(task: TaskCreate):

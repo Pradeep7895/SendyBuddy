@@ -3,6 +3,8 @@ from backend.app.core.provider_lock import serialized
 import os
 import time
 import base64
+import json
+from copy import deepcopy
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
@@ -45,10 +47,13 @@ class GmailAPI:
         self._folder_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl: float = 60.0  # 60s in-memory TTL
         self._full_email_cache: Dict[str, Dict[str, Any]] = {}
+        self._full_cache_max_bytes = 8 * 1024 * 1024
+        self._full_cache_max_entries = 100
 
     @serialized
     def invalidate_cache(self, folder: Optional[str] = None):
         """Invalidates in-memory mailbox cache for a specific folder or all folders."""
+        self._full_email_cache.clear()
         if folder:
             self._folder_cache.pop(folder.lower(), None)
             logger.info('Invalidated in-memory cache for folder')
@@ -214,13 +219,15 @@ class GmailAPI:
     @serialized
     def get_email_full(self, email_id: str) -> Optional[Dict[str, Any]]:
         """Fetches a single email with full format and raw body on demand."""
-        if not hasattr(self, "_full_email_cache"):
-            self._full_email_cache = {}
-        if email_id in self._full_email_cache:
-            return self._full_email_cache[email_id]
-
         if not self.is_authenticated or not self.service:
             raise RuntimeError("Gmail connection is unavailable.")
+        now = time.monotonic()
+        self._full_email_cache = {key: value for key, value in self._full_email_cache.items()
+                                  if now - value['timestamp'] < self._cache_ttl}
+        if email_id in self._full_email_cache:
+            entry = self._full_email_cache.pop(email_id)
+            self._full_email_cache[email_id] = entry
+            return deepcopy(entry['message'])
         try:
             msg = self.service.users().messages().get(
                 userId="me",
@@ -228,7 +235,14 @@ class GmailAPI:
                 format="full"
             ).execute()
             parsed = self._parse_message_payload(msg, "inbox")
-            self._full_email_cache[email_id] = parsed
+            size = len(json.dumps(parsed, ensure_ascii=True).encode('utf-8'))
+            if size <= self._full_cache_max_bytes:
+                while self._full_email_cache and (
+                    len(self._full_email_cache) >= self._full_cache_max_entries
+                    or sum(v['size'] for v in self._full_email_cache.values()) + size > self._full_cache_max_bytes
+                ):
+                    self._full_email_cache.pop(next(iter(self._full_email_cache)))
+                self._full_email_cache[email_id] = {'message': deepcopy(parsed), 'timestamp': now, 'size': size}
             return parsed
         except HttpError as exc:
             if exc.resp.status == 404:
@@ -244,6 +258,8 @@ class GmailAPI:
             raise RuntimeError("Gmail connection is unavailable.")
 
         folder_key = folder.lower()
+        if force_refresh:
+            self.invalidate_cache(folder_key)
 
         # Check in-memory TTL cache (0ms instant return if within 60s)
         if not token and not force_refresh and folder_key in self._folder_cache:
@@ -383,7 +399,8 @@ class GmailAPI:
         thread_id: Optional[str] = None,
         cc: Optional[str] = None,
         bcc: Optional[str] = None,
-        attachments=None
+        attachments=None,
+        outbound_message_id=None
     ) -> Dict[str, Any]:
         """Sends reply to an existing email thread via Gmail API."""
         if not self.is_authenticated or not self.service:
@@ -398,6 +415,8 @@ class GmailAPI:
             if bcc:
                 msg["Bcc"] = bcc
             msg["Subject"] = reply_subject
+            if outbound_message_id:
+                msg['Message-ID'] = outbound_message_id
             if in_reply_to:
                 msg["In-Reply-To"] = in_reply_to
                 msg["References"] = in_reply_to
@@ -436,6 +455,25 @@ class GmailAPI:
             logger.error('Unexpected error sending reply')
             raise
 
+    @serialized
+    def find_sent_message(self, message_id):
+        if not self.is_authenticated or not self.service:
+            raise RuntimeError('Gmail connection is unavailable.')
+        messages = self.service.users().messages()
+        page = messages.list(userId='me', q='in:anywhere rfc822msgid:' + message_id,
+                             includeSpamTrash=True, maxResults=2).execute()
+        candidates = page.get('messages', [])
+        if len(candidates) > 1 or page.get('nextPageToken'):
+            raise RuntimeError('Multiple provider messages require manual review.')
+        if not candidates:
+            return None
+        item = messages.get(userId='me', id=candidates[0]['id'], format='metadata',
+                            metadataHeaders=['Message-ID']).execute()
+        headers = {h['name'].lower(): h['value'].strip() for h in item.get('payload', {}).get('headers', [])}
+        if 'SENT' not in item.get('labelIds', []) or headers.get('message-id') != message_id:
+            return None
+        return {'message_id': item['id'], 'thread_id': item.get('threadId')}
+
     def send_email(
         self,
         to: str,
@@ -449,22 +487,31 @@ class GmailAPI:
         return self.send_replies(to=to, subject=subject, body=body, cc=cc, bcc=bcc, attachments=attachments)
 
     @serialized
-    def _update_trash(self, email_id: str, restore: bool) -> bool:
+    def _update_trash(self, email_id: str, restore: bool) -> dict:
         if not self.is_authenticated or not self.service:
             raise RuntimeError("Gmail connection is unavailable.")
         messages = self.service.users().messages()
         operation = messages.untrash if restore else messages.trash
-        result = operation(userId="me", id=email_id).execute()
-        if result.get("id") != email_id:
-            raise RuntimeError("Gmail did not confirm the mailbox change.")
-        self.invalidate_cache()
-        self._full_email_cache.pop(email_id, None)
-        return True
+        try:
+            result = operation(userId="me", id=email_id).execute()
+            if result.get('id') != email_id:
+                raise RuntimeError('Gmail did not confirm the mailbox change.')
+            actual = messages.get(userId='me', id=email_id, format='minimal').execute()
+            labels = actual.get('labelIds')
+            if (actual.get('id') != email_id or not isinstance(labels, list)
+                    or (('TRASH' in labels) == restore)):
+                raise RuntimeError('Gmail labels have not confirmed the change. Refresh before retrying.')
+            folders = [name.lower() for name in ('TRASH', 'INBOX', 'SENT', 'DRAFT', 'SPAM') if name in labels]
+            folders = ['drafts' if f == 'draft' else f for f in folders] or ['archive']
+            return {'email_id': email_id, 'folders': folders, 'labels': labels}
+        finally:
+            # Even a lost response may have changed Gmail.
+            self.invalidate_cache()
 
     def trash_email(self, email_id: str) -> bool:
         return self._update_trash(email_id, restore=False)
 
-    def untrash_email(self, email_id: str, target_folder: str = "inbox") -> bool:
+    def untrash_email(self, email_id: str) -> dict:
         return self._update_trash(email_id, restore=True)
 
 def get_gmail_service() -> GmailAPI:

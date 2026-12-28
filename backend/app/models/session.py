@@ -1,5 +1,5 @@
 from sqlalchemy import Column, Integer, String, Boolean
-from backend.app.database.session import Base
+from backend.app.database.base import Base
 
 
 class AuthSession(Base):

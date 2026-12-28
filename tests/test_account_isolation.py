@@ -132,7 +132,10 @@ def test_sent_email_and_trash_operations_cannot_cross_accounts(two_accounts):
     assert first.post(f"/api/emails/{b['id']}/trash").status_code == 404
     assert first.post(f"/api/emails/{b['id']}/restore").status_code == 404
     assert first.delete(f"/api/emails/{b['id']}").status_code == 404
-    assert first.post("/api/emails/delete-permanent", json={"email_ids": [a["id"], b["id"]]}).status_code == 404
+    batch = first.post("/api/emails/delete-permanent", json={"email_ids": [a["id"], b["id"]]})
+    assert batch.status_code == 200 and batch.json()['confirmed_ids'] == []
+    assert all(row['status'] == 'rejected' for row in batch.json()['outcomes'])
+    assert batch.json()['outcomes'][1]['message'] == 'Email not found.'
     assert first.get(f"/api/emails/{a['id']}").status_code == 200
     assert first.post("/api/process", json={"email_data": {"id": b["id"], "body": "fake"}}).status_code == 404
     assert first.post("/api/tasks", json={"title": "foreign link", "email_id": b["id"]}).status_code == 404

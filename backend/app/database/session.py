@@ -1,9 +1,9 @@
 from sqlalchemy import create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.orm import sessionmaker, Session
+from backend.app.database.base import Base, schema_metadata
+from backend.app.database.connection import driver_url
 from backend.app.core.config import settings
 from backend.app.core.logger import logger
-
-Base = declarative_base()
 
 class DatabaseManager:
     def __init__(self, db_url: str = settings.DATABASE_URL):
@@ -16,13 +16,15 @@ class DatabaseManager:
 
     def init_db(self):
         try:
-            self.engine = create_engine(self.db_url, pool_pre_ping=True, hide_parameters=True)
-            from backend.app.models.task import TaskModel  # noqa: F401
-            from backend.app.models.email import EmailModel  # noqa: F401
-            from backend.app.models.session import AuthSession, OAuthAttempt  # noqa: F401
-            from backend.app.models.ai_action import AIAction  # noqa: F401
-            from backend.app.database.migrations import migrate
-            migrate(self.engine, Base.metadata)
+            self.engine = create_engine(driver_url(self.db_url), pool_pre_ping=True, hide_parameters=True)
+            from backend.app.database.migrations import migrate, verify_schema
+            metadata = schema_metadata()
+            if settings.DATABASE_AUTO_MIGRATE:
+                if settings.APP_ENV == 'production':
+                    raise RuntimeError('Production schema changes require the migration command.')
+                migrate(self.engine, metadata)
+            with self.engine.connect() as connection:
+                verify_schema(connection, metadata)
         except Exception as exc:
             if self.engine is not None:
                 self.engine.dispose()

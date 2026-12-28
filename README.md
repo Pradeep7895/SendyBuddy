@@ -239,6 +239,24 @@ The Python suite uses a temporary SQLite database, disables external AI calls, a
 
 ## Browser security and privacy
 
+External AI is off by default even when a model API key is configured. Review
+[AI data use](docs/AI-DATA-USE.md) before enabling it. Each analysis or compose
+request requires consent to send the listed fields to the approved destination.
+Declining uses local rules and templates.
+
+Local email copies and AI history expire after 30 days. The sidebar also offers
+account-scoped manual deletion. Read [retention behavior](docs/LOCAL-DATA-RETENTION.md)
+for timing, preserved records, sign-out behavior and backup limitations.
+
+The backend exposes `/health/live` for process liveness and `/health/ready` for
+database and schema readiness. These probes make no Google or AI calls.
+
+Before future hosting, set `APP_ENV=production`. This rejects HTTP origins and
+callbacks that do not match the application's HTTPS origin, restricts accepted
+Host headers and disables public API documentation. The proxy must preserve the
+public Host header. Trust forwarded headers only from the actual reverse proxy.
+Frontend hosting headers and TLS still need deployment verification.
+
 The protected email reader rebuilds a small set of formatting elements without loading sender HTML in a frame. Images stay blocked. Opening an HTTPS link or image requires confirmation and can disclose the visit to the destination. Non-HTTPS destinations are disabled. Review warnings for recipients, unusual files and possible private data are local heuristics. They cannot verify sender identity or scan attachments for malware.
 
 Use **Hide workspace** before sharing your screen. The curtain conceals the current tab and preserves drafts. It is a display control only. Sign out before leaving a shared computer. The app warns during the last minute of a session and signs out after 15 minutes of inactivity. Save drafts before leaving. The server checks inactivity on access and accepts activity signals only with a valid session and CSRF token. Restart the backend and reload all tabs together when deploying this change.
@@ -255,6 +273,9 @@ Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 ## Pull request checks
 
+The workflow also supports manual runs and runs weekly on the default branch.
+Scheduled checks become active after this workflow change is published to that branch.
+
 [SendyBuddy PR checks](.github/workflows/pr-checks.yml) runs on pull requests targeting dev or main. Opening, reopening, editing (including changing the target), marking ready for review or pushing new commits triggers the workflow. New runs cancel older runs for the same PR. See the PR Checks tab for individual logs.
 
 | Check | What must succeed |
@@ -266,3 +287,11 @@ Permissions-Policy: camera=(), microphone=(), geolocation=()
 | Python security audit | pip-audit checks pinned runtime and test dependencies from both lock files for the runner platform. |
 
 Update the affected dependency and regenerate the relevant lock files when an audit fails. Rerun the checks after pushing the correction. The jobs use read-only repository access and do not require a real mailbox, production database or OAuth secrets. GitGuardian runs separately. This workflow verifies build output without deploying it. Running checks and requiring them for merge are separate GitHub settings.
+
+## Database and mailbox reliability
+
+Production uses explicit migrations and a restricted runtime database account.
+See [database recovery](docs/DATABASE-RECOVERY.md) for encrypted backups, isolated
+restore, verification and the mandatory restore review hold. See
+[mailbox controls](docs/MAILBOX-CONTROLS.md) for per-message outcomes and native
+Gmail restore semantics.

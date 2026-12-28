@@ -57,13 +57,14 @@ test('analysis submits only the selected email ID and approval submits only conf
     return Response.json({ status: 'pending' });
   };
   await processEmail({ id: 'owned-email', body: 'untrusted body', auto_send: true });
-  assert.deepEqual(JSON.parse(requests[0].body), { email_id: 'owned-email' });
+  assert.equal(requests[0].url, '/auth/status');
+  assert.deepEqual(JSON.parse(requests[1].body), { email_id: 'owned-email', external_ai_consent: false });
   await reviewAIAction('proposal-id', 'approve');
-  assert.equal(requests[1].url, '/api/ai-actions/proposal-id/approve');
-  assert.deepEqual(JSON.parse(requests[1].body), { confirmed: true });
+  assert.equal(requests[2].url, '/api/ai-actions/proposal-id/approve');
+  assert.deepEqual(JSON.parse(requests[2].body), { confirmed: true });
   await reviewAIAction('proposal-id', 'dismiss');
-  assert.equal(requests[2].url, '/api/ai-actions/proposal-id/dismiss');
-  assert.equal(requests[2].body, undefined);
+  assert.equal(requests[3].url, '/api/ai-actions/proposal-id/dismiss');
+  assert.equal(requests[3].body, undefined);
 });
 
 test('send transmits binary attachments and enforces the total file limit', async () => {
@@ -89,4 +90,39 @@ test('rate limits display the retry window without retrying the request', async 
   };
   await assert.rejects(fetchEmails(), /23 seconds/);
   assert.equal(calls, 1);
+});
+
+test('uncertain sends are never retried by the browser', async () => {
+  clearClientSession();
+  globalThis.window = new EventTarget();
+  let calls = 0;
+  window.confirm = () => { throw new Error('Unknown outcomes must not offer a resend'); };
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({ detail: { code: 'send_unresolved', status: 'unknown', message: 'Check Delivery status.' } }, { status: 409 });
+  };
+  await assert.rejects(sendEmail({ subject: 'Unknown outcome' }), /Delivery status/);
+  assert.equal(calls, 1);
+});
+
+test('sending another confirmed copy requires an explicit confirmation', async () => {
+  clearClientSession();
+  globalThis.window = new EventTarget();
+  const calls = [];
+  let accepted = false;
+  window.confirm = () => accepted;
+  globalThis.fetch = async (url, options) => {
+    const payload = JSON.parse(options.body);
+    calls.push(payload);
+    return payload.resend_of === 'original'
+      ? Response.json({ status: 'sent' })
+      : Response.json({ detail: { code: 'already_sent', status: 'confirmed', operation_id: 'original', message: 'Already sent.' } }, { status: 409 });
+  };
+  await assert.rejects(sendEmail({ subject: 'Duplicate copy' }), /Already sent/);
+  assert.equal(calls.length, 1);
+  accepted = true;
+  await sendEmail({ subject: 'Duplicate copy' });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].resend_of, 'original');
+  assert.notEqual(calls[1].request_id, calls[2].request_id);
 });

@@ -6,6 +6,10 @@ class DatabaseConnectionError(Exception):
     """Exception raised when the primary database is unreachable."""
     pass
 
+
+class RepositoryUnavailableError(Exception):
+    """A repository operation failed and must not be represented as missing data."""
+
 class OAuthServiceError(Exception):
     """Exception raised during OAuth flow or Google API interaction."""
     pass
