@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from backend.app.core import limits
-from backend.app.database.migrations import migrate
+from backend.app.database.migrations import migrate, UPGRADES
 from backend.app.database.session import Base
 from backend.move_runtime import move_runtime
 
@@ -93,8 +93,8 @@ def test_versioned_upgrade(tmp_path):
         migrate(engine, Base.metadata)
         migrate(engine, Base.metadata)
         with engine.begin() as conn:
-            assert conn.execute(text("SELECT version FROM sendy_schema ORDER BY version")).scalars().all() == [1, 2]
-            conn.execute(text("INSERT INTO sendy_schema VALUES (3)"))
+            assert conn.execute(text("SELECT version FROM sendy_schema ORDER BY version")).scalars().all() == list(range(1, len(UPGRADES) + 1))
+            conn.execute(text('INSERT INTO sendy_schema VALUES (:v)'), {'v': len(UPGRADES) + 1})
         with pytest.raises(RuntimeError, match="Unsupported"):
             migrate(engine, Base.metadata)
     finally:

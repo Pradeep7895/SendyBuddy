@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { canDeleteLocal, confirmedIds } from '../mailboxOutcomes.js';
 
 export default function EmailList({
   emails,
@@ -10,13 +11,19 @@ export default function EmailList({
   folderName,
   onMoveToTrash,
   onRestoreEmail,
-  onDeletePermanently
+  onDeletePermanently,
+  mailboxBusy
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [starredIds, setStarredIds] = useState(new Set());
   const [activeTab, setActiveTab] = useState('primary'); // 'primary' | 'promotions' | 'social'
   const [confirmDialog, setConfirmDialog] = useState(null); // { title, message, onConfirm }
+  const applySelection = async (operation) => {
+    const result = await operation(Array.from(selectedIds));
+    const confirmed = confirmedIds(result);
+    setSelectedIds(previous => new Set([...previous].filter(id => !confirmed.has(id))));
+  };
 
   const filteredEmails = emails.filter((e) => {
     const q = searchTerm.toLowerCase();
@@ -157,10 +164,10 @@ export default function EmailList({
             <button
               type="button"
               className="toolbar-btn btn-trash-bulk"
+              disabled={mailboxBusy}
               onClick={() => {
                 if (onMoveToTrash) {
-                  onMoveToTrash(Array.from(selectedIds));
-                  setSelectedIds(new Set());
+                  applySelection(onMoveToTrash);
                 }
               }}
               title={`Move ${selectedIds.size} selected email(s) to Trash`}
@@ -176,30 +183,30 @@ export default function EmailList({
               <button
                 type="button"
                 className="toolbar-btn btn-restore-bulk"
+                disabled={mailboxBusy}
                 onClick={() => {
                   if (onRestoreEmail) {
-                    onRestoreEmail(Array.from(selectedIds));
-                    setSelectedIds(new Set());
+                    applySelection(onRestoreEmail);
                   }
                 }}
-                title={`Restore ${selectedIds.size} selected email(s) to Inbox`}
+                title={`Restore ${selectedIds.size} selected email(s); Gmail determines their labels`}
               >
                 <span>♻️</span>
                 <span className="btn-action-label">Restore ({selectedIds.size})</span>
               </button>
 
-              {Array.from(selectedIds).every(id => String(id).startsWith('db-')) && (
+              {Array.from(selectedIds).every(id => canDeleteLocal(emails.find(email => email.id === id))) && (
               <button
                 type="button"
                 className="toolbar-btn btn-perm-delete-bulk"
+                disabled={mailboxBusy}
                 onClick={() => {
                   setConfirmDialog({
-                    title: 'Delete Selected Emails Permanently?',
-                    message: `Are you sure you want to permanently delete ${selectedIds.size} selected email(s) from Trash? This action cannot be undone.`,
+                    title: 'Delete Selected Local Copies?',
+                    message: `Permanently delete ${selectedIds.size} local copies? Gmail originals remain unchanged. This cannot be undone.`,
                     onConfirm: () => {
                       if (onDeletePermanently) {
-                        onDeletePermanently(Array.from(selectedIds));
-                        setSelectedIds(new Set());
+                        applySelection(onDeletePermanently);
                       }
                       setConfirmDialog(null);
                     }
@@ -208,14 +215,14 @@ export default function EmailList({
                 title={`Permanently delete ${selectedIds.size} selected email(s)`}
               >
                 <span>❌</span>
-                <span className="btn-action-label">Delete Forever ({selectedIds.size})</span>
+                <span className="btn-action-label">Delete local copies ({selectedIds.size})</span>
               </button>
               )}
             </>
           )}
 
           {/* Trash Mailbox: Empty Trash Now / Delete All */}
-          {folderName === 'trash' && selectedIds.size === 0 && emails.length > 0 && (
+          {folderName === 'trash' && (
             <a className="toolbar-btn" href="https://mail.google.com/mail/#trash" target="_blank" rel="noreferrer">Open Gmail Trash</a>
           )}
 

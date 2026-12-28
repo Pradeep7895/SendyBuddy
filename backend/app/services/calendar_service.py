@@ -161,6 +161,24 @@ class GoogleCalendarAPI:
             raise
 
     @serialized
+    def get_confirmed_event(self, event_id: str):
+        """Read the original operation only; recovery never inserts an event."""
+        if not self.ensure_service():
+            raise RuntimeError("Calendar connection is unavailable.")
+        try:
+            event = self.service.events().get(calendarId='primary', eventId=event_id).execute()
+        except HttpError as exc:
+            if exc.resp.status in (404, 410):
+                return None
+            raise RuntimeError('Calendar outcome could not be verified.') from None
+        if event.get('id') != event_id or event.get('status') != 'confirmed':
+            return None
+        return {'id': event_id, 'summary': event.get('summary'),
+                'start': event.get('start', {}).get('dateTime'),
+                'end': event.get('end', {}).get('dateTime'),
+                'htmlLink': event.get('htmlLink', ''), 'mode': 'live'}
+
+    @serialized
     def query_upcoming_meetings(self, days: int = 30) -> List[Dict[str, Any]]:
         """Queries upcoming meetings for next N days."""
         now = datetime.now(timezone.utc)

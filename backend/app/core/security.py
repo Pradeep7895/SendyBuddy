@@ -173,4 +173,12 @@ async def require_authenticated_user(request: Request, response: Response):
     from backend.app.core.limits import check_budget
     check_budget(request, account.subject)
     with account_scope(account):
-        yield session
+        if request.method in SAFE_METHODS:
+            yield session
+        else:
+            # Serialize this connection's writes so history deletion cannot race
+            # a send or approval that would recreate local records afterwards.
+            async with account.write_lock:
+                if await run_in_threadpool(account_connections.get, session.id) is None:
+                    raise HTTPException(status_code=401, detail="Authentication required.")
+                yield session

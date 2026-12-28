@@ -205,8 +205,8 @@ def test_unavailable_calendar_and_uncertain_provider_execution_fail_closed(authe
     assert not create.called
     monkeypatch.setattr(calendar, "check_approved_slot_availability", MagicMock(return_value=True))
     uncertain = meeting_proposal(client)
-    assert approve(client, uncertain).json()["status"] == "failed"
-    assert approve(client, uncertain).json()["status"] == "failed"
+    assert approve(client, uncertain).json()["status"] == "unknown"
+    assert approve(client, uncertain).json()["status"] == "unknown"
     assert create.call_count == 1
 
 
@@ -216,15 +216,15 @@ def test_concurrent_approval_requests_create_at_most_one_task(authenticated_clie
     proposal = task_proposal(client, "Prepare concurrent approval report")
     before = task_count(client)
     entered, release = Event(), Event()
-    original = task_db.create_task
+    from backend.app.models.task import TaskModel
+    original = TaskModel.to_dict
 
-    def slow_create(**kwargs):
+    def slow_create(task):
         entered.set()
         assert release.wait(5)
-        return original(**kwargs)
+        return original(task)
 
-    create = MagicMock(side_effect=slow_create)
-    monkeypatch.setattr(task_db, "create_task", create)
+    monkeypatch.setattr(TaskModel, "to_dict", slow_create)
 
     def execute():
         with account_scope(account):
@@ -239,7 +239,7 @@ def test_concurrent_approval_requests_create_at_most_one_task(authenticated_clie
         finally:
             release.set()
         assert first.result(timeout=5)["status"] == "executed"
-    assert create.call_count == 1 and task_count(client) == before + 1
+    assert task_count(client) == before + 1
 
 
 @pytest.mark.parametrize("change", ["low_confidence", "missing_time", "past", "invented_attendee", "multiple_dates"])
@@ -279,8 +279,9 @@ def test_send_retry_after_database_error_does_not_resend(authenticated_client, m
     monkeypatch.setattr(gmail, "send_replies", send)
     monkeypatch.setattr(email_db, "create_email", MagicMock(side_effect=RuntimeError()))
     payload = {"request_id": "same-send", "to": "test@example.com", "subject": "Test", "body": "Test"}
-    assert authenticated_client.post("/api/send", json=payload).status_code == 502
-    assert authenticated_client.post("/api/send", json=payload).status_code == 409
+    first = authenticated_client.post("/api/send", json=payload)
+    assert first.status_code == 200 and first.json()['local_record_saved'] is False
+    assert authenticated_client.post("/api/send", json=payload).status_code == 200
     send.assert_called_once()
 
 

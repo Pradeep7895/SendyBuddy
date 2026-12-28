@@ -31,6 +31,7 @@ secrets.json
 *.sqlite3
 *.sqlite3-*
 *.dump
+*.sbbackup
 *.sql.gz
 *.eml
 *.mbox

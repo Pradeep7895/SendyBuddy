@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Dict, Any
 from sqlalchemy import Column, Integer, String, Text, DateTime
-from backend.app.database.session import Base
+from backend.app.database.base import Base
 
 class TaskModel(Base):
     """

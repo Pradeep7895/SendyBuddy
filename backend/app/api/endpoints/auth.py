@@ -18,6 +18,7 @@ from backend.app.services.gmail_service import GooglePermissionsError, oauth_gma
 from backend.app.services.account_connections import account_connections
 from backend.app.repositories.task_repository import task_db
 from backend.app.utils.ai_client import ai_client
+from backend.app.core.ai_privacy import approved_destination
 
 router = APIRouter(tags=["Authentication & OAuth"])
 
@@ -37,6 +38,7 @@ def get_system_status(response: Response, user=Depends(optional_authenticated_us
         "database_fallback": task_db.using_fallback,
         "ai_engine_configured": ai_client.is_configured(),
         "ai_engine_model": settings.GENERATIVE_ENGINE_MODEL,
+        "external_ai_origin": approved_destination(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 

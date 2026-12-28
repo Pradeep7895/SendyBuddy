@@ -1,5 +1,7 @@
 import re
-from backend.app.services.operations import complete, digest, reserve
+from typing import Literal
+from backend.app.core.ai_privacy import inference_consent
+from backend.app.services import send_operations
 from fastapi import APIRouter, HTTPException, Query, status
 from backend.app.core.logger import logger
 from backend.app.schemas.email import (
@@ -73,10 +75,6 @@ def resolve_owned_email(email_id: str):
     full_email = gmail.get_email_full(email_id)
     if full_email:
         return {**full_email, "has_full_body": True}
-    for folder in ["inbox", "sent", "drafts", "spam", "trash"]:
-        for item in gmail._folder_cache.get(folder, {}).get("emails", []):
-            if item.get("id") == email_id:
-                return item
     raise HTTPException(status_code=404, detail="Email not found.")
 
 
@@ -117,10 +115,11 @@ def process_email_endpoint(payload: ProcessEmailRequest):
             email_to_process = {k: v for k, v in email_to_process.items()
                                 if k not in {"thread_id", "message_id_header"}}
 
-        result = email_processor.process_email(
-            email_data=email_to_process,
-            auto_send=payload.auto_send
-        )
+        with inference_consent(payload.external_ai_consent):
+            result = email_processor.process_email(
+                email_data=email_to_process,
+                auto_send=payload.auto_send
+            )
         result["actions"]["proposals"] = register_proposals(
             result["email_id"], result["actions"]["proposals"]
         )
@@ -139,12 +138,13 @@ def process_email_endpoint(payload: ProcessEmailRequest):
 def compose_email_endpoint(payload: ComposeDraftRequest):
     """Generate AI draft email based on subject, optional context notes, and length preference."""
     try:
-        res = smart_reply_generator.compose_draft_from_subject(
-            subject=payload.subject,
-            recipient=payload.recipient,
-            notes=payload.notes,
-            length=payload.length or "medium"
-        )
+        with inference_consent(payload.external_ai_consent):
+            res = smart_reply_generator.compose_draft_from_subject(
+                subject=payload.subject,
+                recipient=payload.recipient,
+                notes=payload.notes,
+                length=payload.length or "medium"
+            )
         return res
     except Exception as e:
         logger.error('Error drafting email')
@@ -154,7 +154,7 @@ def compose_email_endpoint(payload: ComposeDraftRequest):
 def send_email_endpoint(payload: SendEmailRequest):
     """
     Send composed email via Gmail API and persist to database in Sent folder.
-    Guarantees that the email is saved in the database before returning success.
+    Confirm Gmail acceptance independently of local receipt storage.
     """
     # 0. Validate recipient email(s) before attempting Gmail API dispatch
     raw_recipients = [r.strip() for r in re.split(r'[,;]', payload.to) if r.strip()]
@@ -198,11 +198,11 @@ def send_email_endpoint(payload: SendEmailRequest):
         if len(payload.subject) > 251:
             raise HTTPException(422, "Reply subject is too long.")
         payload = payload.model_copy(update={"subject": "Re: " + payload.subject})
-    content = payload.model_dump(exclude={"request_id"})
-    key, previous = reserve("send", payload.request_id or digest(content), content)
+    key, previous = send_operations.begin_send(payload)
     if previous:
-        return {**previous, "email": email_db.get_email_by_id(previous["db_id"])}
+        return {**previous, 'replayed': True, "email": email_db.get_email_by_id(previous['db_id']) if previous.get('db_id') else None}
     try:
+        send_operations.transition(key, 'dispatching')
         dispatch_result = get_gmail_service().send_replies(
             to=payload.to,
             subject=payload.subject,
@@ -212,240 +212,154 @@ def send_email_endpoint(payload: SendEmailRequest):
             cc=payload.cc,
             bcc=payload.bcc,
             attachments=payload.attachments,
+            outbound_message_id=send_operations.outbound_message_id(key),
         )
 
         if dispatch_result.get("mode") != "live" or not dispatch_result.get("message_id"):
             raise RuntimeError("Unconfirmed Gmail delivery.")
-        saved_email = email_db.create_email(
-            recipient=payload.to,
-            subject=payload.subject,
-            body=payload.body,
-            sender="me",
-            folder="sent",
-            status="sent",
-            thread_id=payload.thread_id or dispatch_result.get("thread_id"),
-            message_id=dispatch_result.get("message_id"),
-            in_reply_to=payload.in_reply_to
-        )
-
-        get_gmail_service().invalidate_cache("sent")
-        get_gmail_service().invalidate_cache("inbox")
         response = {
             "status": "sent",
-            "message_id": dispatch_result.get("message_id") or saved_email.get("message_id"),
-            "thread_id": dispatch_result.get("thread_id") or saved_email.get("thread_id"),
-            "email": saved_email,
-            "mode": dispatch_result.get("mode", "live")
+            "message_id": dispatch_result['message_id'],
+            "thread_id": dispatch_result.get('thread_id'),
+            "mode": 'live', 'operation_id': key, 'local_record_saved': False,
         }
-        complete(key, {"status": "sent", "message_id": response["message_id"],
-                       "thread_id": response["thread_id"], "mode": "live", "db_id": saved_email["db_id"]})
-        return response
+        send_operations.transition(key, 'confirmed', response)
     except Exception:
-        raise HTTPException(502, "Delivery or local saving could not be confirmed. Check Gmail Sent before retrying.") from None
+        try:
+            send_operations.transition(key, 'unknown')
+        except Exception:
+            pass  # Durable dispatching state still prevents another send.
+        raise HTTPException(502, {'message': 'Delivery outcome is uncertain. Use Delivery status to check Gmail before retrying.',
+                                 'operation_id': key, 'code': 'send_unresolved'}) from None
+    # Failure here must never turn a confirmed delivery into a retryable send.
+    try:
+        saved_email = email_db.create_email(
+            recipient=payload.to, subject=payload.subject, body=payload.body,
+            sender='me', folder='sent', status='sent',
+            thread_id=payload.thread_id or dispatch_result.get('thread_id'),
+            message_id=dispatch_result['message_id'], in_reply_to=payload.in_reply_to)
+        response.update(local_record_saved=True, db_id=saved_email['db_id'])
+        send_operations.transition(key, 'confirmed', response)
+        response['email'] = saved_email
+    except Exception:
+        response['warning'] = 'Gmail confirmed sending. A local receipt could not be saved. Do not resend.'
+    get_gmail_service().invalidate_cache()
+    return response
 
 
-def handle_trash_email(email_id: str) -> bool:
+@router.get('/send-operations')
+def get_send_operations(limit: int = Query(50, ge=1, le=100)):
+    return {'operations': send_operations.list_operations(limit)}
+
+
+@router.post('/send-operations/{operation_id}/reconcile')
+def reconcile_send(operation_id: str):
+    if not re.fullmatch(r'[a-f0-9]{64}', operation_id):
+        raise HTTPException(422, 'Invalid operation identifier.')
+    try:
+        return send_operations.reconcile(operation_id, get_gmail_service())
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, 'Delivery status could not be checked. No message was resent.') from None
+
+
+def handle_trash_email(email_id: str):
     record = resolve_owned_email(email_id)
     if record.get("db_id") is not None:
         if not email_db.update_email_folder(record["db_id"], "trash"):
-            raise HTTPException(status_code=404, detail="Email not found.")
-        return True
+            raise HTTPException(404, "Email not found.")
+        return {'email_id': email_id, 'folders': ['trash']}
     try:
         confirmed = get_gmail_service().trash_email(email_id)
     except Exception:
-        confirmed = False
-    if not confirmed:
+        confirmed = None
+    if not isinstance(confirmed, dict):
         raise HTTPException(502, "Gmail did not confirm the change. Refresh the mailbox.")
-    return True
+    return confirmed
 
 
-@router.post("/emails/{email_id}/trash")
-def trash_email_endpoint(email_id: MessageId):
-    """Move a single email to Trash."""
-    try:
-        handle_trash_email(email_id)
-        return {"status": "success", "message": f"Email '{email_id}' moved to trash.", "email_id": email_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error moving email')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to move email to trash."
-        )
-
-@router.post("/emails/trash")
-def trash_emails_batch_endpoint(payload: TrashEmailsRequest):
-    """Move one or more emails to Trash."""
-    try:
-        ids_to_trash = []
-        if payload.email_ids:
-            ids_to_trash.extend(payload.email_ids)
-        if payload.email_id and payload.email_id not in ids_to_trash:
-            ids_to_trash.append(payload.email_id)
-
-        if not ids_to_trash:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No email IDs provided to move to trash."
-            )
-
-        for eid in ids_to_trash:
-            resolve_owned_email(eid)
-        for eid in ids_to_trash:
-            handle_trash_email(eid)
-
-        return {
-            "status": "success",
-            "message": f"{len(ids_to_trash)} email(s) moved to trash.",
-            "trashed_ids": ids_to_trash
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error moving emails to trash')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to move emails to trash."
-        )
-
-def handle_restore_email(email_id: str, target_folder: Folder = "inbox") -> bool:
+def handle_restore_email(email_id: str):
     record = resolve_owned_email(email_id)
     if record.get("db_id") is not None:
-        if not email_db.restore_email(record["db_id"], default_folder=target_folder):
-            raise HTTPException(status_code=404, detail="Email not found.")
-        return True
+        if not email_db.restore_email(record["db_id"]):
+            raise HTTPException(404, "Email not found.")
+        actual = email_db.get_email_by_id(record['db_id'])
+        if not actual or actual['folder'] == 'trash':
+            raise HTTPException(503, 'Restore could not be verified. Refresh the mailbox.')
+        return {'email_id': email_id, 'folders': [actual['folder']]}
     try:
-        confirmed = get_gmail_service().untrash_email(email_id, target_folder=target_folder)
+        confirmed = get_gmail_service().untrash_email(email_id)
     except Exception:
-        confirmed = False
-    if not confirmed:
+        confirmed = None
+    if not isinstance(confirmed, dict):
         raise HTTPException(502, "Gmail did not confirm the change. Refresh the mailbox.")
-    return True
+    return confirmed
 
 
-def handle_delete_permanent(email_id: str) -> bool:
+def handle_delete_permanent(email_id: str):
     record = resolve_owned_email(email_id)
-    if record.get("db_id") is not None:
-        if not email_db.delete_email(record["db_id"]):
-            raise HTTPException(status_code=404, detail="Email not found.")
-        email_db.mark_email_deleted([record["id"]])
-        return True
-    raise HTTPException(status_code=403, detail="Use Gmail Trash to permanently delete Gmail messages.")
+    if record.get("db_id") is None:
+        raise HTTPException(403, "Use Gmail Trash to permanently delete Gmail messages.")
+    if record.get('folder') != 'trash':
+        raise HTTPException(409, 'Move the local copy to Trash before deleting it.')
+    if not email_db.delete_email(record["db_id"]):
+        raise HTTPException(404, "Email not found.")
+    return {'email_id': email_id, 'folders': [], 'local_copy_only': True}
 
 
-@router.post("/emails/{email_id}/restore")
-def restore_email_endpoint(email_id: MessageId, target_folder: Folder = "inbox"):
-    """Restore a single email from Trash back to Inbox / target folder."""
-    try:
-        handle_restore_email(email_id, target_folder)
-        return {
-            "status": "success",
-            "message": f"Email '{email_id}' restored to {target_folder}.",
-            "email_id": email_id,
-            "folder": target_folder
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error restoring email')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to restore email."
-        )
+def mailbox_batch(payload, operation):
+    ids = list(dict.fromkeys([*(payload.email_ids or []), *([payload.email_id] if payload.email_id else [])]))
+    if not ids:
+        raise HTTPException(400, 'Select at least one message.')
+    outcomes = []
+    for email_id in ids:
+        try:
+            result = operation(email_id)
+            outcomes.append({**result, 'email_id': email_id, 'status': 'confirmed', 'retryable': False})
+        except HTTPException as exc:
+            rejected = exc.status_code in (403, 404, 409, 422)
+            outcomes.append({'email_id': email_id, 'status': 'rejected' if rejected else 'unconfirmed',
+                             'retryable': not rejected, 'message': str(exc.detail)})
+        except Exception:
+            outcomes.append({'email_id': email_id, 'status': 'unconfirmed', 'retryable': True,
+                             'message': 'Change could not be confirmed. Refresh before retrying.'})
+    confirmed = [row['email_id'] for row in outcomes if row['status'] == 'confirmed']
+    return {'status': 'success' if len(confirmed) == len(ids) else 'partial' if confirmed else 'failed',
+            'outcomes': outcomes, 'confirmed_ids': confirmed,
+            'retryable_ids': [r['email_id'] for r in outcomes if r['retryable']]}
 
-@router.post("/emails/restore")
+
+@router.post('/emails/{email_id}/trash')
+def trash_email_endpoint(email_id: MessageId):
+    return {'status': 'success', **handle_trash_email(email_id)}
+
+
+@router.post('/emails/trash')
+def trash_emails_batch_endpoint(payload: TrashEmailsRequest):
+    return mailbox_batch(payload, handle_trash_email)
+
+
+@router.post('/emails/{email_id}/restore')
+def restore_email_endpoint(email_id: MessageId, target_folder: Literal['original'] = 'original'):
+    return {'status': 'success', **handle_restore_email(email_id)}
+
+
+@router.post('/emails/restore')
 def restore_emails_batch_endpoint(payload: RestoreEmailsRequest):
-    """Restore one or more emails from Trash."""
-    try:
-        ids_to_restore = []
-        if payload.email_ids:
-            ids_to_restore.extend(payload.email_ids)
-        if payload.email_id and payload.email_id not in ids_to_restore:
-            ids_to_restore.append(payload.email_id)
+    return mailbox_batch(payload, handle_restore_email)
 
-        if not ids_to_restore:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No email IDs provided to restore."
-            )
 
-        target = payload.target_folder or "inbox"
-        for eid in ids_to_restore:
-            resolve_owned_email(eid)
-        for eid in ids_to_restore:
-            handle_restore_email(eid, target)
-
-        return {
-            "status": "success",
-            "message": f"{len(ids_to_restore)} email(s) restored to {target}.",
-            "restored_ids": ids_to_restore,
-            "target_folder": target
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error restoring emails')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to restore emails."
-        )
-
-@router.delete("/emails/{email_id}")
-@router.post("/emails/{email_id}/delete-permanent")
+@router.delete('/emails/{email_id}')
+@router.post('/emails/{email_id}/delete-permanent')
 def delete_email_permanent_endpoint(email_id: MessageId):
-    """Permanently delete an email."""
-    try:
-        handle_delete_permanent(email_id)
-        return {
-            "status": "success",
-            "message": f"Email '{email_id}' permanently deleted.",
-            "email_id": email_id
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error deleting email')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to permanently delete email."
-        )
+    return {'status': 'success', **handle_delete_permanent(email_id)}
 
-@router.post("/emails/delete-permanent")
+
+@router.post('/emails/delete-permanent')
 def delete_emails_permanent_batch_endpoint(payload: DeleteEmailsRequest):
-    """Permanently delete selected emails."""
-    try:
-        ids_to_delete = []
-        if payload.email_ids:
-            ids_to_delete.extend(payload.email_ids)
-        if payload.email_id and payload.email_id not in ids_to_delete:
-            ids_to_delete.append(payload.email_id)
+    return mailbox_batch(payload, handle_delete_permanent)
 
-        if not ids_to_delete:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No email IDs provided for permanent deletion."
-            )
-
-        for eid in ids_to_delete:
-            if resolve_owned_email(eid).get("db_id") is None:
-                raise HTTPException(status_code=403, detail="Use Gmail Trash to permanently delete Gmail messages.")
-        for eid in ids_to_delete:
-            handle_delete_permanent(eid)
-
-        return {
-            "status": "success",
-            "message": f"{len(ids_to_delete)} email(s) permanently deleted.",
-            "deleted_ids": ids_to_delete
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error('Error permanently deleting emails')
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to permanently delete emails."
-        )
 
 @router.delete("/emails/trash/empty")
 @router.post("/emails/trash/empty")

@@ -1,4 +1,5 @@
 import { renderMail } from '../mailReader.js';
+import { canDeleteLocal } from '../mailboxOutcomes.js';
 import React, { useState, useEffect, useRef } from 'react';
 import AnalysisCards from './AnalysisCards';
 import ConfirmSendModal from './ConfirmSendModal';
@@ -18,7 +19,8 @@ export default function EmailDetail({
   showToast,
   onMoveToTrash,
   onRestoreEmail,
-  onDeletePermanently
+  onDeletePermanently,
+  mailboxBusy
 }) {
   const [isStarred, setIsStarred] = useState(false);
   const [isPermDeleteConfirmOpen, setIsPermDeleteConfirmOpen] = useState(false);
@@ -72,11 +74,14 @@ export default function EmailDetail({
 
   // Fetch complete email body and HTML on-demand if not already populated
   useEffect(() => {
+    let cancelled = false;
+    setFullEmailData(null);
     if (email && email.id) {
       if (!email.has_full_body && (!email.body || email.body.length <= 250)) {
         setIsLoadingFullEmail(true);
         fetchEmailDetail(email.id)
           .then((res) => {
+            if (cancelled) return;
             if (res && res.email) {
               setFullEmailData(res.email);
               if (res.email.body_html) {
@@ -85,7 +90,7 @@ export default function EmailDetail({
             }
           })
           .catch((err) => console.warn('Could not fetch full email body on demand:'))
-          .finally(() => setIsLoadingFullEmail(false));
+          .finally(() => { if (!cancelled) setIsLoadingFullEmail(false); });
       } else {
         setFullEmailData(null);
         setIsLoadingFullEmail(false);
@@ -94,9 +99,10 @@ export default function EmailDetail({
         }
       }
     }
+    return () => { cancelled = true; };
   }, [email?.id]);
 
-  const activeEmail = fullEmailData || email;
+  const activeEmail = fullEmailData?.id === email?.id ? fullEmailData : email;
 
   const formattedBody = React.useMemo(() => viewHtmlMode && activeEmail?.body_html
     ? renderMail(activeEmail.body_html) : null, [viewHtmlMode, activeEmail?.body_html]);
@@ -307,6 +313,7 @@ export default function EmailDetail({
             <button
               type="button"
               className="btn-detail-trash"
+              disabled={mailboxBusy}
               onClick={() => onMoveToTrash && onMoveToTrash(email.id)}
               title="Move this email to Trash"
             >
@@ -318,27 +325,29 @@ export default function EmailDetail({
               <button
                 type="button"
                 className="btn-detail-restore"
+                disabled={mailboxBusy}
                 onClick={() => {
                   onRestoreEmail && onRestoreEmail(email.id);
-                  onBack();
                 }}
-                title="Restore email back to Inbox"
+                title="Restore email; Gmail determines the resulting labels"
               >
                 <span>♻️</span>
-                <span>Restore to Inbox</span>
+                <span>Restore email</span>
               </button>
 
-              {email.db_id != null && (
+              {canDeleteLocal(email) && (
               <button
                 type="button"
                 className="btn-detail-perm-delete"
+                disabled={mailboxBusy}
                 onClick={() => setIsPermDeleteConfirmOpen(true)}
                 title="Permanently delete this email"
               >
                 <span>❌</span>
-                <span>Delete Permanently</span>
+                <span>Delete local copy</span>
               </button>
               )}
+              <a href="https://mail.google.com/mail/#trash" target="_blank" rel="noreferrer">Open Gmail Trash</a>
             </>
           )}
         </div>
@@ -811,10 +820,10 @@ export default function EmailDetail({
           <div className="confirm-perm-modal" onClick={(e) => e.stopPropagation()}>
             <div className="confirm-perm-header">
               <span className="confirm-perm-icon">⚠️</span>
-              <h3>Delete Email Permanently?</h3>
+              <h3>Delete Local Copy?</h3>
             </div>
             <div className="confirm-perm-body">
-              <p>Are you sure you want to permanently delete this email? This action cannot be undone.</p>
+              <p>Permanently delete this local copy? Gmail originals remain unchanged. This cannot be undone.</p>
             </div>
             <div className="confirm-perm-footer">
               <button
@@ -830,10 +839,9 @@ export default function EmailDetail({
                 onClick={() => {
                   setIsPermDeleteConfirmOpen(false);
                   onDeletePermanently && onDeletePermanently([email.id]);
-                  onBack();
                 }}
               >
-                Delete Forever
+                Delete local copy
               </button>
             </div>
           </div>

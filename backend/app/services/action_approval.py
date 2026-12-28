@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 from time import time
 from uuid import uuid4
-from backend.app.services.operations import reserve
+from backend.app.services.operations import digest
+from sqlalchemy.exc import IntegrityError
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -9,8 +10,8 @@ from pydantic import ValidationError
 from backend.app.core.account_context import current_account
 from backend.app.core.logger import logger
 from backend.app.database.session import db_manager
-from backend.app.models.ai_action import AIAction
-from backend.app.repositories.task_repository import task_db
+from backend.app.models.ai_action import AIAction, ActionEffect, OperationClaim
+from backend.app.models.task import TaskModel
 from backend.app.schemas.action import MeetingProposal, TaskProposal
 from backend.app.services.calendar_service import get_calendar_service
 
@@ -22,7 +23,7 @@ ACTION_MODELS = {"meeting": MeetingProposal, "task": TaskProposal}
 def _view(action: AIAction) -> dict:
     return {
         "id": action.id, "kind": action.kind, "payload": action.payload,
-        "status": action.status, "expires_at": action.expires_at,
+        "status": action.status, "created_at": action.created_at, "expires_at": action.expires_at,
         "result": action.result, "error": action.error,
     }
 
@@ -112,15 +113,6 @@ def approve_action(action_id: str):
     with db_manager.get_session() as db:
         email_id = _owned(db, action_id).email_id
 
-    def claim_effect(identity):
-        try:
-            reserve(action["kind"], [email_id, identity], identity)
-            return True
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
-            return False
-
     if action["kind"] == "meeting":
         calendar = get_calendar_service()
         try:
@@ -131,7 +123,20 @@ def approve_action(action_id: str):
             return _finish(action_id, "blocked", error="The approved time is no longer available. No invitation was sent.")
         if proposal.start <= datetime.now(timezone.utc):
             return _finish(action_id, "blocked", error="The approved start time has passed. No invitation was sent.")
-        if not claim_effect(proposal.start.timestamp()):
+        identity = proposal.start.timestamp()
+        key = digest([current_account().subject, 'meeting', [email_id, identity]])
+        try:
+            with db_manager.get_session() as db:
+                claimed = _query(db, action_id).filter(AIAction.status == 'executing').update(
+                    {AIAction.status: 'executing'}, synchronize_session=False)
+                if claimed != 1:
+                    raise HTTPException(409, 'Action status changed before calendar dispatch.')
+                if db.get(OperationClaim, key) or db.get(ActionEffect, key):
+                    raise ValueError('An earlier attempt exists.')
+                db.add(ActionEffect(key=key, account_id=current_account().subject, action_id=action_id,
+                                    kind='meeting', status='dispatching'))
+                db.commit()
+        except (IntegrityError, ValueError):
             return _finish(action_id, "blocked", error="This meeting was already attempted. Check Calendar.")
         try:
             result = calendar.create_calendar_event(
@@ -142,16 +147,96 @@ def approve_action(action_id: str):
                 raise RuntimeError("Unconfirmed calendar result.")
         except Exception:
             logger.warning("Approved calendar action could not be confirmed.")
-            return _finish(action_id, "failed", error="Calendar execution could not be confirmed. Check your calendar before proposing another invitation.")
+            with db_manager.get_session() as db:
+                effect = db.get(ActionEffect, key)
+                effect.status = 'unknown'
+                db.commit()
+            return _finish(action_id, "unknown", error="Calendar outcome is unknown. Check the original operation in Delivery status. No retry will send another invitation.")
+        with db_manager.get_session() as db:
+            effect = db.get(ActionEffect, key)
+            effect.status, effect.result = 'confirmed', {'id': result['id']}
+            db.commit()
     else:
         try:
-            if not claim_effect(" ".join(proposal.title.casefold().split())):
-                return _finish(action_id, "blocked", error="This task was already attempted. Check Tasks.")
-            result = task_db.create_task(**proposal.model_dump(), email_id=email_id, status="pending")
+            identity = task_identity(proposal.model_dump(mode='json'))
+            key = digest([current_account().subject, 'task', [email_id, identity]])
+            legacy_key = digest([current_account().subject, 'task', [email_id, identity[0]]])
+            with db_manager.get_session() as db:
+                if db.get(ActionEffect, key) or db.get(OperationClaim, legacy_key):
+                    raise ValueError('An earlier task attempt exists.')
+                action_row = _owned(db, action_id)
+                if action_row.status != 'executing':
+                    raise HTTPException(409, 'Action status changed before task creation.')
+                task = TaskModel(account_id=current_account().subject, email_id=email_id,
+                                 status='pending', **proposal.model_dump())
+                db.add(task)
+                db.flush()
+                result = task.to_dict()
+                db.add(ActionEffect(key=key, account_id=current_account().subject, action_id=action_id,
+                                    kind='task', status='confirmed', result={'task_id': task.id}))
+                changed = _query(db, action_id).filter(AIAction.status == 'executing').update(
+                    {AIAction.status: 'executed', AIAction.result: result}, synchronize_session=False)
+                if changed != 1:
+                    raise HTTPException(409, 'Action status changed before task creation.')
+                db.commit()
+                db.refresh(action_row)
+                return _view(action_row)
+        except (IntegrityError, ValueError):
+            return _finish(action_id, 'blocked', error='This task was already attempted. Check Tasks.')
         except Exception:
             logger.warning("Approved task creation could not be confirmed.")
             return _finish(action_id, "failed", error="Task creation could not be confirmed. Check your task list before retrying.")
     return _finish(action_id, "executed", result=result)
+
+
+def task_identity(payload):
+    due = payload.get('due_date')
+    if due:
+        parsed = datetime.fromisoformat(due.replace('Z', '+00:00'))
+        due = (parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed).isoformat()
+    return [' '.join(payload['title'].casefold().split()),
+            ' '.join((payload.get('owner') or '').casefold().split()), due]
+
+
+def list_action_history():
+    with db_manager.get_session() as db:
+        return [_view(a) for a in db.query(AIAction).filter_by(account_id=current_account().subject)
+                .order_by(AIAction.created_at.desc(), AIAction.id).limit(50).all()]
+
+
+def reconcile_action(action_id):
+    with db_manager.get_session() as db:
+        query = db.query(AIAction).filter_by(id=action_id, account_id=current_account().subject)
+        # Serialize recovery with execution before inspecting the effect record.
+        # A no-op UPDATE also works on SQLite, where SELECT FOR UPDATE does not.
+        query.filter(AIAction.status.in_(['executing', 'unknown', 'failed'])).update(
+            {AIAction.status: AIAction.status}, synchronize_session=False)
+        action = query.first()
+        if action is None:
+            raise HTTPException(404, 'Action not found.')
+        if action.status not in {'executing', 'unknown', 'failed'}:
+            return _view(action)
+        effect = db.query(ActionEffect).filter_by(action_id=action_id, account_id=current_account().subject).first()
+        if effect and effect.status == 'confirmed':
+            action.status, action.result, action.error = 'executed', effect.result, None
+        elif effect and effect.kind == 'meeting':
+            event = get_calendar_service().get_confirmed_event(effect.action_id)
+            if event is None:
+                action.status = 'unknown'
+                action.error = 'Calendar has not confirmed this operation. No invitation was resent.'
+            else:
+                effect.status, effect.result = 'confirmed', {'id': event['id']}
+                action.status, action.result, action.error = 'executed', event, None
+        else:
+            # Legacy reservations cannot be reconciled without provider/task evidence.
+            identity = datetime.fromisoformat(action.payload['start']).timestamp() if action.kind == 'meeting' else task_identity(action.payload)[0]
+            legacy = db.get(OperationClaim, digest([current_account().subject, action.kind, [action.email_id, identity]]))
+            if legacy:
+                action.status, action.error = 'unknown', 'Legacy operation requires manual outcome verification.'
+            else:
+                action.status, action.error = 'failed', 'No committed operation exists. Re-analyze and review a new proposal.'
+        db.commit()
+        return _view(action)
 
 
 def dismiss_action(action_id: str):
